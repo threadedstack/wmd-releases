@@ -5,27 +5,35 @@
 //   node npm/pack.mjs --assets DIR --tag vX.Y.Z --commit SHA --out DIR [--node-package no]
 //
 //   @threadedstack/wmd-darwin-arm64   bin/ wmd wmdd wmd-run wmd-relay wmd-exe-stub wmd-fixtures-gen bootlock.sh
-//                                     bin/guest/arm64/ vm.wasm Image Image-4k initramfs.cpio.gz features config and the
+//                                     bin/guest/arm64/ vm.wasm Image Image-4k initramfs.cpio.gz features config, the
 //                                     compiler cache of `wmd build` (X11): wmd-ccwrap-linux-arm64 wmd-ccshim-linux-arm64
-//                                     ccache-linux-arm64 ccache-LICENSE.txt ccache-SOURCE.txt ccache-source.tar.xz
+//                                     ccache-linux-arm64 ccache-LICENSE.txt ccache-SOURCE.txt ccache-source.tar.xz, and the
+//                                     license and source of the guest's GPL programs (D-705): gpl-LICENSE.txt gpl-SOURCE.txt
+//                                     gpl-source.tar.xz
 //                                     (os darwin, cpu arm64: npm installs it only on a Mac with Apple silicon)
 //   @threadedstack/wmd-linux-arm64, -linux-x64, -linux-arm64-musl, -linux-x64-musl
 //                                     the same programs from the release's wmd-linux-<arch>[-musl].tar.gz (bin/);
 //                                     guest/amd64/ (vm.wasm bzImage initramfs.cpio.gz features config) on x64,
 //                                     guest/arm64/ on arm64 (os linux, cpu, libc glibc or musl: npm installs one); each with its
-//                                     chip's compiler cache files. They hold a stock ccache (GPL-3.0-or-later), so a platform
-//                                     package's license is "MIT AND GPL-3.0-or-later"; @threadedstack/wmd and -web stay MIT.
+//                                     chip's compiler cache files and the three gpl-* files. They hold the guest's GPL programs
+//                                     (the kernel, busybox, crun, vm.wasm) and a stock ccache (GPL-3.0-or-later), so a platform
+//                                     package's license is PLATFORM_LICENSE below; @threadedstack/wmd stays MIT.
 //   @threadedstack/wmd                the wmd, wmdd and wmd-relay commands and a small API (npm/wmd), which find the
 //                                     programs in the platform package, its optional dependency of the same version
-//   @threadedstack/wmd-web            the browser host: the wmd-web tgz's files (src/, export-page/, guest/arm64/,
-//                                     RELEASE.json), plus wmdpack.wasm (when the release has it), page/sw.js and relay/*.ts from the release,
-//                                     and src/edge/pins.gen.js: the pins of the next package's files
+//   @threadedstack/wmd-web            the browser host: the wmd-web tgz's files (src/, export-page/, guest/arm64/ with the three
+//                                     gpl-* files, RELEASE.json), plus wmdpack.wasm (when the release has it), page/sw.js and relay/*.ts
+//                                     from the release, and src/edge/pins.gen.js: the pins of the next package's files. It holds the
+//                                     guest's GPL programs, so its license is WEB_LICENSE below (no ccache).
 //   @threadedstack/wmd-node           node's files for the browser (X5): the web tgz's edge-site/ files (the own runtime, Edge.js's
 //                                     node core, wmd-edge's shim, their notices) at the paths the pins name. The page fetches them
 //                                     from npm by hash (web/src/edge); nobody installs this package. Its pins are written here by
 //                                     the release's own web/scripts/edge-pins.mjs, from the bytes that go into the package. A web
 //                                     tgz without edge-site/, or --node-package no (npm.yml: the name is not on npm yet), makes
 //                                     neither the package nor the pins: node then runs in the guest.
+//
+// The license of the GPL programs the guest folder holds (D-705): every guest folder has gpl-LICENSE.txt, gpl-SOURCE.txt and gpl-source.tar.xz, the
+// same bytes as the release's files, and gpl-SOURCE.txt names the release's kernel source file and the issues of the releases repository, where the
+// written offer (GNU GPL version 2, section 3(b)) says to ask: a package without them, or with another offer, is not made.
 //
 // Every package has the release's version (the tag without the v). Every file taken from DIR is checked against
 // DIR/SHA256SUMS.txt first. --out gets one npm tarball per package (npm pack) and packages.json: name, version, file,
@@ -44,8 +52,16 @@ const PROGRAMS = ['wmd', 'wmdd', 'wmd-run', 'wmd-relay', 'wmd-exe-stub', 'wmd-fi
 // the compiler cache's programs and license files of one guest chip (scripts/release.sh CC_FILES)
 const ccFiles = (garch) => [`wmd-ccwrap-linux-${garch}`, `wmd-ccshim-linux-${garch}`, `ccache-linux-${garch}`,
   'ccache-LICENSE.txt', 'ccache-SOURCE.txt', 'ccache-source.tar.xz']
-const GUEST_ARM64 = ['vm.wasm', 'Image', 'Image-4k', 'initramfs.cpio.gz', 'features', 'config', ...ccFiles('arm64')]
-const GUEST_AMD64 = ['vm.wasm', 'bzImage', 'initramfs.cpio.gz', 'features', 'config', ...ccFiles('amd64')]
+// the license of the guest's GPL programs and their source or the written offer of it (scripts/gpl-source.sh, scripts/release.sh GPL_FILES)
+const gplFiles = ['gpl-LICENSE.txt', 'gpl-SOURCE.txt', 'gpl-source.tar.xz']
+const GUEST_ARM64 = ['vm.wasm', 'Image', 'Image-4k', 'initramfs.cpio.gz', 'features', 'config', ...ccFiles('arm64'), ...gplFiles]
+const GUEST_AMD64 = ['vm.wasm', 'bzImage', 'initramfs.cpio.gz', 'features', 'config', ...ccFiles('amd64'), ...gplFiles]
+// SPDX expressions of the packages that hold the guest: wmd's MIT code; the kernel (GPL-2.0-only with the Linux-syscall-note), busybox (GPL-2.0-only), crun and
+// vm.wasm (GPL-2.0-or-later); and in a platform package the stock ccache (GPL-3.0-or-later). The libraries a static program holds (musl, glibc, libseccomp,
+// libcap, json-c, ccache's) are named in gpl-SOURCE.txt and ccache-SOURCE.txt.
+const GPL2 = 'GPL-2.0-only AND GPL-2.0-only WITH Linux-syscall-note AND GPL-2.0-or-later'
+const PLATFORM_LICENSE = `MIT AND ${GPL2} AND GPL-3.0-or-later`
+const WEB_LICENSE = `MIT AND ${GPL2}`
 // the platform packages, in publish order. from: 'assets' takes the bare release files; a file name takes bin/ out of
 // that tarball (garch: the guest folder under bin/guest). libc: what npm's "libc" field checks on Linux.
 const PLATFORMS = [
@@ -108,6 +124,27 @@ function asset(name) {
 const webTgz = [...sums.keys()].find((n) => /^wmd-web-\d+\.\d+\.\d+\.tgz$/.test(n)) ?? fail('the release has no wmd-web-<version>.tgz')
 const webSrc = `wmd-web-src-${version}.tar.gz`
 
+// The GPL files (D-705). Every package that holds the guest holds the release's three gpl-* files, byte for byte, so the offer is one; the offer names the
+// kernel's source file of this release (a release file of its own, in no package: about 130 MiB) and the issues of the releases repository, and has no
+// address of a person.
+const kernelSrc = [...sums.keys()].find((n) => /^linux-\d+\.\d+(\.\d+)?-source\.tar\.xz$/.test(n)) ??
+  fail('the release has no linux-<version>-source.tar.xz (the kernel\'s source tree, which gpl-SOURCE.txt names)')
+const gplBytes = Object.fromEntries(gplFiles.map((g) => [g, readFileSync(asset(g))]))
+{
+  const text = gplBytes['gpl-SOURCE.txt'].toString('utf8')
+  const need = [
+    [`the kernel's source file ${kernelSrc} of ${tag}`, `/releases/download/${tag}/${kernelSrc}`],
+    [`gpl-source.tar.xz of ${tag}`, `/releases/download/${tag}/gpl-source.tar.xz`],
+    ['the issues of the releases repository, where to ask for the source', '/issues'],
+    ['the written offer (GNU GPL version 2, section 3(b))', '3(b)'],
+  ]
+  for (const [what, needle] of need) if (!text.includes(needle)) fail(`gpl-SOURCE.txt does not name ${what}`)
+  if (text.replaceAll(`${SCOPE}/`, '').includes('@')) fail('gpl-SOURCE.txt has an @ (an address of a person?)')
+}
+const sameGpl = (where, dir) => {
+  for (const g of gplFiles) if (!readFileSync(join(dir, g)).equals(gplBytes[g])) fail(`${where}: ${g} is not the release's ${g}`)
+}
+
 if (existsSync(out) && readdirSync(out).length) fail(`${out} is not empty`)
 mkdirSync(out, { recursive: true })
 const work = mkdtempSync(join(tmpdir(), 'wmd-npm-'))
@@ -142,13 +179,14 @@ for (const p of PLATFORMS) {
     for (const f of PROGRAMS) cpSync(join(x, 'bin', f), join(dir, 'bin', f))
     for (const g of guest) cpSync(join(x, 'bin/guest', p.garch, g), join(dir, 'bin/guest', p.garch, g))
   }
+  sameGpl(p.from === 'assets' ? 'the Mac files' : p.from, join(dir, 'bin/guest', p.garch))
   for (const f of PROGRAMS) chmodSync(join(dir, 'bin', f), 0o755)
   for (const g of guest) chmodSync(join(dir, 'bin/guest', p.garch, g), 0o644)
   const pkgName = `${SCOPE}/wmd-${p.name}`
   writeJson(join(dir, 'package.json'), {
     name: pkgName,
     ...common,
-    license: 'MIT AND GPL-3.0-or-later',
+    license: PLATFORM_LICENSE,
     description: `wmd ${version} for ${p.label}: the programs and the ${p.garch} guest (used by ${SCOPE}/wmd)`,
     wmd: meta,
     os: [p.os],
@@ -162,8 +200,13 @@ for (const p of PLATFORMS) {
 The ${p.label} build of wmd ${version} (commit \`${commit}\`): \`bin/\` holds ${PROGRAMS.slice(0, -1).join(', ')} and
 ${PROGRAMS.at(-1)}, and \`bin/guest/${p.garch}/\` the guest. Install
 [${SCOPE}/wmd](https://www.npmjs.com/package/${SCOPE}/wmd) instead: it picks this package on ${p.where}.
-The files are the ones of [release ${tag}](${REPO}/releases/tag/${tag}), byte for byte. wmd is MIT licensed; \`bin/guest/${p.garch}/ccache-linux-${p.garch}\`
-is a stock ccache (GPL-3.0-or-later) that \`wmd build\` runs: its license and source are \`ccache-LICENSE.txt\`, \`ccache-SOURCE.txt\` and \`ccache-source.tar.xz\` next to it.${p.os === 'darwin' ? ' They are not signed with a\nDeveloper ID and not notarized.' : ''}
+The files are the ones of [release ${tag}](${REPO}/releases/tag/${tag}), byte for byte. wmd's own code is MIT licensed. The guest in \`bin/guest/${p.garch}/\` is free
+software under the GNU General Public License: ${p.garch === 'amd64' ? 'the kernel \`bzImage\`' : 'the kernels \`Image\` and \`Image-4k\`'} (GPL-2.0-only with the Linux-syscall-note),
+busybox (GPL-2.0-only) and crun (GPL-2.0-or-later), both in \`initramfs.cpio.gz\`, and \`vm.wasm\` (GPL-2.0-or-later). \`gpl-LICENSE.txt\` says which license each has;
+\`gpl-SOURCE.txt\` and \`gpl-source.tar.xz\` next to it are their source (all but the kernel's own tree) and the written offer of the source; the kernel's tree is
+the file [${kernelSrc}](${REPO}/releases/download/${tag}/${kernelSrc}) of the release. To ask for any source, open an issue at ${REPO}/issues.
+\`bin/guest/${p.garch}/ccache-linux-${p.garch}\` is a stock ccache (GPL-3.0-or-later) that \`wmd build\` runs: its license and source are \`ccache-LICENSE.txt\`,
+\`ccache-SOURCE.txt\` and \`ccache-source.tar.xz\` next to it.${p.os === 'darwin' ? ' The programs are not signed with a\nDeveloper ID and not notarized.' : ''}
 `)
   plats.push(dir)
 }
@@ -205,6 +248,9 @@ renameSync(join(work, 'package'), web)
   }
   walkLinks(web)
 }
+// the web package's guest folder has the same three files as the platform packages (scripts/web-release.py requires them in the tgz)
+for (const g of gplFiles) if (!existsSync(join(web, 'guest/arm64', g))) fail(`${webTgz} has no guest/arm64/${g}`)
+sameGpl(webTgz, join(web, 'guest/arm64'))
 const srcDir = join(work, 'websrc')
 mkdirSync(srcDir)
 execFileSync('tar', ['-xzf', asset(webSrc), '-C', srcDir])
@@ -309,6 +355,7 @@ const webPkg = JSON.parse(readFileSync(join(web, 'package.json'), 'utf8'))
 writeJson(join(web, 'package.json'), {
   name: `${SCOPE}/wmd-web`,
   ...common,
+  license: WEB_LICENSE,
   description: webPkg.description,
   wmd: { ...meta, web: webPkg.version },
   type: 'module',
