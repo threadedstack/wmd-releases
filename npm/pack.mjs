@@ -21,7 +21,9 @@
 //   @threadedstack/wmd                the wmd, wmdd and wmd-relay commands and a small API (npm/wmd), which find the
 //                                     programs in the platform package, its optional dependency of the same version
 //   @threadedstack/wmd-web            the browser host: the wmd-web tgz's files (src/, export-page/, guest/arm64/ with the three
-//                                     gpl-* files, RELEASE.json), plus wmdpack.wasm (when the release has it), page/sw.js and relay/*.ts
+//                                     gpl-* files and unkernel's kernel unk-kernel.wasm and unk-kernel.config, guest/arm64/unk-boot/
+//                                     with the page's fast boot (D-713: boot.json, snapshot.json and the bundle and snapshot they name,
+//                                     made with that kernel), unk/ with unkernel's web SDK (D-710), RELEASE.json), plus wmdpack.wasm (when the release has it), page/sw.js and relay/*.ts
 //                                     from the release, and src/edge/pins.gen.js: the pins of the next package's files. It holds the
 //                                     guest's GPL programs, so its license is WEB_LICENSE below (no ccache).
 //   @threadedstack/wmd-node           node's files for the browser (X5): the web tgz's edge-site/ files (the own runtime, Edge.js's
@@ -32,7 +34,7 @@
 //                                     neither the package nor the pins: node then runs in the guest.
 //
 // The license of the GPL programs the guest folder holds (D-705): every guest folder has gpl-LICENSE.txt, gpl-SOURCE.txt and gpl-source.tar.xz, the
-// same bytes as the release's files, and gpl-SOURCE.txt names the release's kernel source file and the issues of the releases repository, where the
+// same bytes as the release's files, and gpl-SOURCE.txt names the release's two kernel source files (the guest's kernel and unkernel's, D-710) and the issues of the releases repository, where the
 // written offer (GNU GPL version 2, section 3(b)) says to ask: a package without them, or with another offer, is not made.
 //
 // Every package has the release's version (the tag without the v). Every file taken from DIR is checked against
@@ -40,7 +42,7 @@
 // sha256 and size of each, in the order to publish them (the platform package first: @threadedstack/wmd depends on it).
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -54,6 +56,9 @@ const ccFiles = (garch) => [`wmd-ccwrap-linux-${garch}`, `wmd-ccshim-linux-${gar
   'ccache-LICENSE.txt', 'ccache-SOURCE.txt', 'ccache-source.tar.xz']
 // the license of the guest's GPL programs and their source or the written offer of it (scripts/gpl-source.sh, scripts/release.sh GPL_FILES)
 const gplFiles = ['gpl-LICENSE.txt', 'gpl-SOURCE.txt', 'gpl-source.tar.xz']
+// unkernel's kernel and web SDK, in the web package (D-710): the kernel's two files are release files, the SDK is only in the web tgz
+const UNK_KERNEL = ['unk-kernel.wasm', 'unk-kernel.config']
+const UNK_SDK_FILES = ['web.mjs', 'kernel-worker-web.mjs', 'MANIFEST.txt', 'LICENSE-MIT', 'THIRD-PARTY.md']
 const GUEST_ARM64 = ['vm.wasm', 'Image', 'Image-4k', 'initramfs.cpio.gz', 'features', 'config', ...ccFiles('arm64'), ...gplFiles]
 const GUEST_AMD64 = ['vm.wasm', 'bzImage', 'initramfs.cpio.gz', 'features', 'config', ...ccFiles('amd64'), ...gplFiles]
 // SPDX expressions of the packages that hold the guest: wmd's MIT code; the kernel (GPL-2.0-only with the Linux-syscall-note), busybox (GPL-2.0-only), crun and
@@ -127,13 +132,15 @@ const webSrc = `wmd-web-src-${version}.tar.gz`
 // The GPL files (D-705). Every package that holds the guest holds the release's three gpl-* files, byte for byte, so the offer is one; the offer names the
 // kernel's source file of this release (a release file of its own, in no package: about 130 MiB) and the issues of the releases repository, and has no
 // address of a person.
-const kernelSrc = [...sums.keys()].find((n) => /^linux-\d+\.\d+(\.\d+)?-source\.tar\.xz$/.test(n)) ??
-  fail('the release has no linux-<version>-source.tar.xz (the kernel\'s source tree, which gpl-SOURCE.txt names)')
+// two kernels (D-710): the guest's Linux (Image, Image-4k, bzImage) and unkernel's (unk-kernel.wasm in the web package); one source file each
+const kernelSrcs = [...sums.keys()].filter((n) => /^linux-\d+\.\d+(\.\d+)?-source\.tar\.xz$/.test(n)).sort()
+if (kernelSrcs.length !== 2) fail(`the release has ${kernelSrcs.length} linux-<version>-source.tar.xz files, not 2 (the source trees of the guest's kernel and of unkernel's, which gpl-SOURCE.txt names)`)
 const gplBytes = Object.fromEntries(gplFiles.map((g) => [g, readFileSync(asset(g))]))
 {
   const text = gplBytes['gpl-SOURCE.txt'].toString('utf8')
   const need = [
-    [`the kernel's source file ${kernelSrc} of ${tag}`, `/releases/download/${tag}/${kernelSrc}`],
+    ...kernelSrcs.map((k) => [`the kernel's source file ${k} of ${tag}`, `/releases/download/${tag}/${k}`]),
+    ['unkernel\'s kernel, unk-kernel.wasm', 'unk-kernel.wasm'],
     [`gpl-source.tar.xz of ${tag}`, `/releases/download/${tag}/gpl-source.tar.xz`],
     ['the issues of the releases repository, where to ask for the source', '/issues'],
     ['the written offer (GNU GPL version 2, section 3(b))', '3(b)'],
@@ -203,8 +210,9 @@ ${PROGRAMS.at(-1)}, and \`bin/guest/${p.garch}/\` the guest. Install
 The files are the ones of [release ${tag}](${REPO}/releases/tag/${tag}), byte for byte. wmd's own code is MIT licensed. The guest in \`bin/guest/${p.garch}/\` is free
 software under the GNU General Public License: ${p.garch === 'amd64' ? 'the kernel \`bzImage\`' : 'the kernels \`Image\` and \`Image-4k\`'} (GPL-2.0-only with the Linux-syscall-note),
 busybox (GPL-2.0-only) and crun (GPL-2.0-or-later), both in \`initramfs.cpio.gz\`, and \`vm.wasm\` (GPL-2.0-or-later). \`gpl-LICENSE.txt\` says which license each has;
-\`gpl-SOURCE.txt\` and \`gpl-source.tar.xz\` next to it are their source (all but the kernel's own tree) and the written offer of the source; the kernel's tree is
-the file [${kernelSrc}](${REPO}/releases/download/${tag}/${kernelSrc}) of the release. To ask for any source, open an issue at ${REPO}/issues.
+\`gpl-SOURCE.txt\` and \`gpl-source.tar.xz\` next to it are their source (all but the kernels' own trees) and the written offer of the source; the kernels' trees (this
+guest's and unkernel's, for the browser) are the files ${kernelSrcs.map((k) => `[${k}](${REPO}/releases/download/${tag}/${k})`).join(' and ')} of the release. To ask for any
+source, open an issue at ${REPO}/issues.
 \`bin/guest/${p.garch}/ccache-linux-${p.garch}\` is a stock ccache (GPL-3.0-or-later) that \`wmd build\` runs: its license and source are \`ccache-LICENSE.txt\`,
 \`ccache-SOURCE.txt\` and \`ccache-source.tar.xz\` next to it.${p.os === 'darwin' ? ' The programs are not signed with a\nDeveloper ID and not notarized.' : ''}
 `)
@@ -251,6 +259,91 @@ renameSync(join(work, 'package'), web)
 // the web package's guest folder has the same three files as the platform packages (scripts/web-release.py requires them in the tgz)
 for (const g of gplFiles) if (!existsSync(join(web, 'guest/arm64', g))) fail(`${webTgz} has no guest/arm64/${g}`)
 sameGpl(webTgz, join(web, 'guest/arm64'))
+// unkernel's kernel and web SDK (D-710): the kernel is the release's file, byte for byte, the SDK a folder whose MANIFEST.txt lists every other file
+for (const f of UNK_KERNEL) {
+  if (!existsSync(join(web, 'guest/arm64', f))) fail(`${webTgz} has no guest/arm64/${f}`)
+  if (!readFileSync(join(web, 'guest/arm64', f)).equals(readFileSync(asset(f)))) fail(`${webTgz}: guest/arm64/${f} is not the release's ${f}`)
+}
+for (const f of UNK_SDK_FILES) if (!existsSync(join(web, 'unk', f))) fail(`${webTgz} has no unk/${f} (unkernel's web SDK)`)
+{
+  const listed = new Set(['MANIFEST.txt'])
+  for (const line of readFileSync(join(web, 'unk/MANIFEST.txt'), 'utf8').split('\n').filter(Boolean)) {
+    const m = line.match(/^([0-9a-f]{64}) {2}(\d+) {2}([A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*)$/)
+    if (!m || m[3].split('/').some((x) => x === '.' || x === '..')) fail(`${webTgz}: unk/MANIFEST.txt has a line that is not "<sha256>  <bytes>  <name>": ${line.slice(0, 80)}`)
+    const f = join(web, 'unk', m[3])
+    if (!existsSync(f) || sha(f) !== m[1] || statSync(f).size !== Number(m[2])) fail(`${webTgz}: unk/${m[3]} is missing or does not match unk/MANIFEST.txt`)
+    listed.add(m[3])
+  }
+  const have = []
+  const walk = (d) => {
+    for (const n of readdirSync(d)) {
+      const f = join(d, n)
+      if (lstatSync(f).isDirectory()) walk(f)
+      else have.push(f.slice(join(web, 'unk').length + 1))
+    }
+  }
+  walk(join(web, 'unk'))
+  const extra = have.filter((f) => !listed.has(f))
+  if (extra.length) fail(`${webTgz}: unk/ holds ${extra.join(', ')}, which unk/MANIFEST.txt does not list`)
+}
+// src/workers.json lists every file wmd-web starts a Worker from, as package paths, the SDK's kernel Worker (unk/kernel-worker-web.mjs) among them: a site that copies
+// the files by that list must find each one in the package
+{
+  const f = join(web, 'src/workers.json')
+  if (!existsSync(f)) fail(`${webTgz} has no src/workers.json`)
+  let listed
+  try {
+    listed = JSON.parse(readFileSync(f, 'utf8'))
+  } catch (e) {
+    fail(`${webTgz}: src/workers.json: ${e.message}`)
+  }
+  if (!Array.isArray(listed) || !listed.every((x) => typeof x === 'string')) fail(`${webTgz}: src/workers.json is not a list of paths`)
+  if (!listed.includes('unk/kernel-worker-web.mjs')) fail(`${webTgz}: src/workers.json does not list unk/kernel-worker-web.mjs, the kernel Worker the unk page starts`)
+  const gone = listed.filter((p) => !existsSync(join(web, p)))
+  if (gone.length) fail(`${webTgz}: src/workers.json lists ${gone.join(', ')}, which are no files of the package`)
+}
+// the page's fast boot (D-713): guest/arm64/unk-boot/ holds boot.json, snapshot.json and the bundle and the snapshot they name, hash-named, and nothing else; the bundle
+// holds the release's kernel and initramfs, the snapshot was taken on that kernel: each json file records the kernel's sha256 (boot.json also the initramfs's), which must
+// be the release's own files' (a snapshot of another build of the kernel does not restore)
+{
+  const dir = join(web, 'guest/arm64/unk-boot')
+  const bad = (m) => fail(`${webTgz}: guest/arm64/unk-boot: ${m}`)
+  if (!existsSync(dir)) bad('is missing (the page\'s fast boot)')
+  const json = (n) => {
+    if (!existsSync(join(dir, n))) bad(`${n} is missing`)
+    try {
+      return JSON.parse(readFileSync(join(dir, n), 'utf8'))
+    } catch (e) {
+      return bad(`${n}: ${e.message}`)
+    }
+  }
+  const kernelSha = sha(asset('unk-kernel.wasm'))
+  const initrdSha = sha(asset('initramfs.cpio.gz'))
+  const boot = json('boot.json')
+  const snap = json('snapshot.json')
+  const named = (doc, key, pat, shaKey) => {
+    const name = doc[key]
+    const m = typeof name === 'string' ? name.match(pat) : null
+    if (!m) bad(`${key} ${JSON.stringify(name)} is not a hash-named file`)
+    if (!existsSync(join(dir, name))) bad(`${name} is missing`)
+    const h = sha(join(dir, name))
+    if (h !== doc[shaKey] || !h.startsWith(m[1])) bad(`${name} is not the file its json describes (sha256 ${h.slice(0, 16)})`)
+    if (statSync(join(dir, name)).size !== doc.bytes) bad(`${name} has another size than its json says`)
+    if (doc.kernelSha256 !== kernelSha) bad(`${name}: kernelSha256 ${String(doc.kernelSha256).slice(0, 16)} is not the release's unk-kernel.wasm (${kernelSha.slice(0, 16)})`)
+  }
+  named(boot, 'file', /^wmd-boot-([0-9a-f]{16})\.wasm$/, 'sha256')
+  named(snap, 'snapshot', /^wmd-snap-([0-9a-f]{16})\.kwsnap$/, 'snapshotSha256')
+  // the bundle and the snapshot come from one initramfs recipe: the release's initramfs without the files of `drop` (scripts/unk/cpio.mjs BROWSER_DROP; the check
+  // of that recipe is scripts/unk/boot-check.mjs, which the release's unk-boot part runs)
+  if (!Array.isArray(boot.drop) || boot.drop.length === 0 || !boot.drop.every((x) => typeof x === 'string' && x)) bad('boot.json: drop is not the list of files the bundle\'s initramfs leaves out of initramfs.cpio.gz')
+  if (JSON.stringify(snap.drop) !== JSON.stringify(boot.drop)) bad(`snapshot.json: drop ${JSON.stringify(snap.drop)} is not boot.json's ${JSON.stringify(boot.drop)}: one initramfs recipe for both`)
+  if (snap.initrdSha256 !== initrdSha) bad(`snapshot.json: initrdSha256 ${String(snap.initrdSha256).slice(0, 16)} is not the release's initramfs.cpio.gz (${initrdSha.slice(0, 16)}): the snapshot was taken from another initramfs`)
+  if (boot.initrdSha256 !== initrdSha) bad(`boot.json: initrdSha256 ${String(boot.initrdSha256).slice(0, 16)} is not the release's initramfs.cpio.gz (${initrdSha.slice(0, 16)})`)
+  if (readFileSync(join(dir, snap.snapshot)).subarray(0, 8).toString('latin1') !== 'KWSNAP1\n') bad(`${snap.snapshot} is not an unkernel snapshot (KWSNAP1)`)
+  const have = readdirSync(dir).sort()
+  const want = ['boot.json', boot.file, 'snapshot.json', snap.snapshot].sort()
+  if (have.join() !== want.join()) bad(`holds ${have.join(', ')}, not ${want.join(', ')}`)
+}
 const srcDir = join(work, 'websrc')
 mkdirSync(srcDir)
 execFileSync('tar', ['-xzf', asset(webSrc), '-C', srcDir])
@@ -278,6 +371,17 @@ const real = (p) => {
 }
 const machinePaths = [...new Set([work, assets, real(work), real(assets), tmpdir(), real(tmpdir()), homedir(), real(homedir())])].filter((p) => p.length > 5 && p !== '/')
 const namesThisMachine = (text) => machinePaths.some((p) => text.includes(p)) || /\/(Users|home)\/[^/\s'"]+\//.test(text) || /(^|[^A-Za-z0-9])[A-Za-z]:[\\/]/.test(text)
+{
+  // the SDK is built on a runner or a Mac (guest/unk/Dockerfile): no file of it names a folder of that machine
+  const walkText = (d) => {
+    for (const n of readdirSync(d)) {
+      const f = join(d, n)
+      if (lstatSync(f).isDirectory()) walkText(f)
+      else if (namesThisMachine(readFileSync(f, 'latin1'))) fail(`${webTgz}: unk/${f.slice(join(web, 'unk').length + 1)} names a folder of this machine`)
+    }
+  }
+  walkText(join(web, 'unk'))
+}
 
 // node's files for the browser (X5)
 const NODE = `${SCOPE}/wmd-node`
@@ -368,11 +472,12 @@ writeJson(join(web, 'package.json'), {
     './page/sw.js': './page/sw.js',
     './export-page/*': './export-page/*',
     './guest/*': './guest/*',
+    './unk/*': './unk/*',
     ...(hasPack ? { './wmdpack.wasm': './wmdpack.wasm' } : {}),
     './RELEASE.json': './RELEASE.json',
     './package.json': './package.json',
   },
-  files: ['src', 'relay', 'page', 'export-page', 'guest', ...(hasPack ? ['wmdpack.wasm'] : []), 'RELEASE.json'],
+  files: ['src', 'relay', 'page', 'export-page', 'guest', 'unk', ...(hasPack ? ['wmdpack.wasm'] : []), 'RELEASE.json'],
 })
 
 // pack, in publish order
