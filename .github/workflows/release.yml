@@ -477,6 +477,9 @@ jobs:
   # unless that exits 0 and prints hi, so a snapshot that does not restore never reaches the package. A snapshot is not byte-reproducible: it is built here on every
   # release, named by its own hash, and its json file records the kernel's hash. Both files contain the kernel and the initramfs: the GPL offer covers them
   # (scripts/gpl-source.sh). They are files of the web package (guest/arm64/unk-boot/) and not release files.
+  # The same part makes the layered root's files (D-714, D-715) from the same two files: the template of the upper disk (make unk-upper: mke2fs in a container) and the
+  # snapshot of the machine with the 15 layer slots and the upper's (make unk-boot-layers), and its check restores that snapshot with an image's layers in the slots and runs
+  # `echo hi` on the overlay root. A release without them, or with a snapshot of another kernel, fails here and again where the web package is made.
   unk-boot:
     needs: [plan, unk, guest-arm64]
     if: needs.plan.outputs.go == '1'
@@ -517,7 +520,11 @@ jobs:
         with:
           name: guest-arm64
           path: ${{ runner.temp }}/in
-      - name: make the fast boot and check that its snapshot restores and runs echo hi
+      # the unk-boot part also makes the layered root's files (D-714, D-715): make unk-upper makes the template of the upper disk with mke2fs in a container (Docker is on
+      # the runner), make unk-boot-layers the snapshot of the machine with the layer slots and the upper's; all from this commit's sources and the kernel and initramfs above
+      - name: Docker is there (the upper disk's template is made in a container)
+        run: docker version --format '{{.Server.Version}}'
+      - name: make the fast boot and the layered root's snapshot and template, and check that the snapshots restore and run echo hi
         run: bash wmd/scripts/release-part.sh unk-boot --src wmd --guest "$RUNNER_TEMP/in" --out "$RUNNER_TEMP/out"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
