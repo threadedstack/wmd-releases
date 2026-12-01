@@ -23,7 +23,8 @@
 //   @threadedstack/wmd-web            the browser host: the wmd-web tgz's files (src/, export-page/, guest/arm64/ with the three
 //                                     gpl-* files and unkernel's kernel unk-kernel.wasm and unk-kernel.config, guest/arm64/unk-boot/
 //                                     with the page's fast boot (D-713: boot.json, snapshot.json and the bundle and snapshot they name,
-//                                     made with that kernel), unk/ with unkernel's web SDK (D-710), RELEASE.json), plus wmdpack.wasm (when the release has it), page/sw.js and relay/*.ts
+//                                     made with that kernel) and the layered root's (D-715: snapshot-slots.json, the slot snapshot and the
+//                                     template of the upper disk it names, made on the same kernel), unk/ with unkernel's web SDK (D-710), RELEASE.json), plus wmdpack.wasm (when the release has it), page/sw.js and relay/*.ts
 //                                     from the release, and src/edge/pins.gen.js: the pins of the next package's files. It holds the
 //                                     guest's GPL programs, so its license is WEB_LICENSE below (no ccache).
 //   @threadedstack/wmd-node           node's files for the browser (X5): the web tgz's edge-site/ files (the own runtime, Edge.js's
@@ -46,6 +47,7 @@ import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readd
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { gunzipSync } from 'node:zlib'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const SCOPE = '@threadedstack'
@@ -59,6 +61,10 @@ const gplFiles = ['gpl-LICENSE.txt', 'gpl-SOURCE.txt', 'gpl-source.tar.xz']
 // unkernel's kernel and web SDK, in the web package (D-710): the kernel's two files are release files, the SDK is only in the web tgz
 const UNK_KERNEL = ['unk-kernel.wasm', 'unk-kernel.config']
 const UNK_SDK_FILES = ['web.mjs', 'kernel-worker-web.mjs', 'MANIFEST.txt', 'LICENSE-MIT', 'THIRD-PARTY.md']
+// what the page fills a boot snapshot's slots with (web/src/host/unk-layers.js MAX_LAYER_DISKS, SLOT_BYTES, UPPER_BYTES): the slot snapshot must have been made with the same ones
+const SLOT_LAYERS = 15
+const SLOT_BYTES = 2 * 2 ** 30
+const SLOT_UPPER_BYTES = 2 ** 43 // UPPER_BYTES: the upper disk's size, 8 TiB (a write runs to the browser's quota)
 const GUEST_ARM64 = ['vm.wasm', 'Image', 'Image-4k', 'initramfs.cpio.gz', 'features', 'config', ...ccFiles('arm64'), ...gplFiles]
 const GUEST_AMD64 = ['vm.wasm', 'bzImage', 'initramfs.cpio.gz', 'features', 'config', ...ccFiles('amd64'), ...gplFiles]
 // SPDX expressions of the packages that hold the guest: wmd's MIT code; the kernel (GPL-2.0-only with the Linux-syscall-note), busybox (GPL-2.0-only), crun and
@@ -302,7 +308,8 @@ for (const f of UNK_SDK_FILES) if (!existsSync(join(web, 'unk', f))) fail(`${web
   const gone = listed.filter((p) => !existsSync(join(web, p)))
   if (gone.length) fail(`${webTgz}: src/workers.json lists ${gone.join(', ')}, which are no files of the package`)
 }
-// the page's fast boot (D-713): guest/arm64/unk-boot/ holds boot.json, snapshot.json and the bundle and the snapshot they name, hash-named, and nothing else; the bundle
+// the page's fast boot (D-713) and the layered root's snapshot (D-715): guest/arm64/unk-boot/ holds boot.json, snapshot.json, snapshot-slots.json and the bundle, the snapshot,
+// the slot snapshot and the upper's template they name, hash-named, and nothing else; the bundle
 // holds the release's kernel and initramfs, the snapshot was taken on that kernel: each json file records the kernel's sha256 (boot.json also the initramfs's), which must
 // be the release's own files' (a snapshot of another build of the kernel does not restore)
 {
@@ -340,8 +347,42 @@ for (const f of UNK_SDK_FILES) if (!existsSync(join(web, 'unk', f))) fail(`${web
   if (snap.initrdSha256 !== initrdSha) bad(`snapshot.json: initrdSha256 ${String(snap.initrdSha256).slice(0, 16)} is not the release's initramfs.cpio.gz (${initrdSha.slice(0, 16)}): the snapshot was taken from another initramfs`)
   if (boot.initrdSha256 !== initrdSha) bad(`boot.json: initrdSha256 ${String(boot.initrdSha256).slice(0, 16)} is not the release's initramfs.cpio.gz (${initrdSha.slice(0, 16)})`)
   if (readFileSync(join(dir, snap.snapshot)).subarray(0, 8).toString('latin1') !== 'KWSNAP1\n') bad(`${snap.snapshot} is not an unkernel snapshot (KWSNAP1)`)
+  // the layered root's files (D-715): the snapshot of the machine with the 15 layer slots and the upper's, and the template the upper disk starts as, made on the same
+  // kernel and initramfs; the slot sizes are the page's (web/src/host/unk-layers.js), the template's disk the size snapshot-slots.json says
+  const slots = json('snapshot-slots.json')
+  named(slots, 'snapshot', /^wmd-snap-slots-([0-9a-f]{16})\.kwsnap$/, 'snapshotSha256')
+  if (slots.layers !== true) bad(`snapshot-slots.json: layers is ${JSON.stringify(slots.layers)}, not true`)
+  if (JSON.stringify(slots.drop) !== JSON.stringify(boot.drop)) bad(`snapshot-slots.json: drop ${JSON.stringify(slots.drop)} is not boot.json's ${JSON.stringify(boot.drop)}: one initramfs recipe for all`)
+  if (slots.initrdSha256 !== initrdSha) bad(`snapshot-slots.json: initrdSha256 ${String(slots.initrdSha256).slice(0, 16)} is not the release's initramfs.cpio.gz (${initrdSha.slice(0, 16)}): the snapshot was taken from another initramfs`)
+  if (slots.kernel !== null) bad(`snapshot-slots.json: kernel ${JSON.stringify(slots.kernel)} is a copy of the kernel: the release has the kernel already`)
+  if (readFileSync(join(dir, slots.snapshot)).subarray(0, 8).toString('latin1') !== 'KWSNAP1\n') bad(`${slots.snapshot} is not an unkernel snapshot (KWSNAP1)`)
+  if (slots.slots?.layers !== SLOT_LAYERS || slots.slots?.layerBytes !== SLOT_BYTES || slots.slots?.upperBytes !== SLOT_UPPER_BYTES) {
+    bad(`snapshot-slots.json: slots ${JSON.stringify(slots.slots)} are not the page's ${SLOT_LAYERS} layer slots of ${SLOT_BYTES} bytes and an upper disk of ${SLOT_UPPER_BYTES} bytes (web/src/host/unk-layers.js)`)
+  }
+  const up = slots.upper ?? {}
+  const um = typeof up.file === 'string' ? up.file.match(/^wmd-upper-([0-9a-f]{16})\.kwsparse\.gz$/) : null
+  if (!um) bad(`snapshot-slots.json: upper.file ${JSON.stringify(up.file)} is not a hash-named file`)
+  if (!existsSync(join(dir, up.file))) bad(`${up.file} is missing`)
+  const uh = sha(join(dir, up.file))
+  if (uh !== up.sha256 || !uh.startsWith(um[1])) bad(`${up.file} is not the file its json describes (sha256 ${uh.slice(0, 16)})`)
+  if (statSync(join(dir, up.file)).size !== up.bytes) bad(`${up.file} has another size than its json says`)
+  {
+    // a kwsparse image: "KWSPARS1", u64 size, u32 block size, u32 count, count u64 block indices, the blocks (third_party/unkernel/js/core/kwsparse.ts), gzipped
+    let raw
+    try {
+      raw = gunzipSync(readFileSync(join(dir, up.file)))
+    } catch (e) {
+      bad(`${up.file} is not a gzip file: ${e.message}`)
+    }
+    if (raw.length < 24 || raw.subarray(0, 8).toString('latin1') !== 'KWSPARS1') bad(`${up.file} is not a kwsparse image`)
+    const disk = Number(raw.readBigUInt64LE(8))
+    const block = raw.readUInt32LE(16)
+    const count = raw.readUInt32LE(20)
+    if (block === 0 || disk % block || raw.length !== 24 + 8 * count + count * block) bad(`${up.file} is not a kwsparse image (size ${disk}, block size ${block}, ${count} blocks in ${raw.length} bytes)`)
+    if (disk !== up.diskBytes) bad(`${up.file} holds a disk of ${disk} bytes, snapshot-slots.json says ${up.diskBytes}`)
+  }
   const have = readdirSync(dir).sort()
-  const want = ['boot.json', boot.file, 'snapshot.json', snap.snapshot].sort()
+  const want = ['boot.json', boot.file, 'snapshot-slots.json', 'snapshot.json', slots.snapshot, up.file, snap.snapshot].sort()
   if (have.join() !== want.join()) bad(`holds ${have.join(', ')}, not ${want.join(', ')}`)
 }
 const srcDir = join(work, 'websrc')
