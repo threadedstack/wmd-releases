@@ -14,6 +14,9 @@
 #
 # plan decides the version and what to rebuild (scripts/release-plan.sh); the build jobs take an unchanged part from the
 # last release, checked against its SHA256SUMS.txt (scripts/release-reuse.sh), or build it (scripts/release-part.sh);
+# unk builds unkernel's Linux kernel for wmd's guest and unkernel's web SDK from third_party/unkernel in Docker (guest/unk/Dockerfile,
+# make unk-kernel and make unk-sdk, D-709 and D-710); the kernel (an hour, for the patched wasm-ld) is taken from the last release when nothing
+# it is built from changed; the kernel is a release file and a file of the web package's guest/arm64, the SDK a folder (unk/) of the web package;
 # edge builds wmd's own browser runtime (edge/browser, Rust to WebAssembly; the page option edge=1) and fetches Edge.js's
 # node core (edgejs.wasm, pinned by the Makefile's EDGEJS_SHA256) for the web package; assemble packs the web package with
 # both and the release (scripts/release.sh --prebuilt) and runs the release checks; proof
@@ -84,6 +87,7 @@ jobs:
       build_vm: ${{ steps.plan.outputs.build_vm }}
       build_guest_arm64: ${{ steps.plan.outputs.build_guest_arm64 }}
       build_guest_amd64: ${{ steps.plan.outputs.build_guest_amd64 }}
+      build_unk: ${{ steps.plan.outputs.build_unk }}
       build_builder: ${{ steps.plan.outputs.build_builder }}
       relay_changed: ${{ steps.plan.outputs.relay_changed }}
       # 1 when the run builds: the workflow is the commit's and the commit is not released yet
@@ -408,11 +412,125 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # What makes the guest's GPL programs (the kernel, busybox, crun, vm.wasm) distributable (D-705, scripts/gpl-source.sh): their license text, the
-  # source or the written offer of it (gpl-LICENSE.txt, gpl-SOURCE.txt, gpl-source.tar.xz: in every guest folder of the release) and the kernel's
-  # source tree (linux-<version>-source.tar.xz: a release file of its own). One job makes them, so every folder holds the same bytes. The job
-  # fetches the pinned sources (the kernel's tag from github.com/gregkh/linux, aports' and crun's commits, busybox.net) and stops on one that does not
-  # match its pin; it needs no Docker.
+  # unkernel's Linux kernel for wmd's guest (unk-kernel.wasm, unk-kernel.config) and its web SDK (unk-sdk/: web.mjs, the chunks it loads, the two
+  # license files and MANIFEST.txt), both built from third_party/unkernel (D-709) by guest/unk/Dockerfile (D-710): a patched wasm-ld first (the long
+  # step, about an hour on a runner), then Linux 7.x at the pinned tag with unkernel's patch series, and the SDK with the pinned pnpm. Every download
+  # is pinned by sha256 or commit there. The kernel is rebuilt only when what it is built from changed (release-plan.sh: build_unk); otherwise it
+  # comes from the last release, checked against its SHA256SUMS.txt. The SDK takes about a minute and is built every time: it is no release file,
+  # only the web package's unk/. An arm64 runner builds both, as the arm64 guest's: the kernel and the page run on arm64 guests only.
+  unk:
+    needs: plan
+    if: needs.plan.outputs.go == '1'
+    runs-on: ubuntu-24.04-arm
+    env:
+      LAST_TAG: ${{ needs.plan.outputs.last_tag }}
+    steps:
+      - id: token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_KEY }}
+          owner: threadedstack
+          repositories: wmd
+          permission-contents: read
+      - uses: actions/checkout@v7
+        with:
+          repository: threadedstack/wmd
+          ref: ${{ needs.plan.outputs.sha }}
+          token: ${{ steps.token.outputs.token }}
+          path: wmd
+          persist-credentials: false
+      - name: give way to a newer run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash wmd/scripts/release-give-way.sh
+      - name: take the kernel from the last release
+        id: reuse
+        if: needs.plan.outputs.build_unk == '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if bash wmd/scripts/release-reuse.sh --tag "$LAST_TAG" --out "$RUNNER_TEMP/out" files unk-kernel.wasm unk-kernel.config; then
+            echo build=0; else echo build=1; fi >> "$GITHUB_OUTPUT"
+      - name: build the kernel (make unk-kernel)
+        if: needs.plan.outputs.build_unk == '1' || steps.reuse.outputs.build == '1'
+        run: |
+          bash wmd/scripts/release-part.sh unk-kernel --src wmd --out "$RUNNER_TEMP/part-kernel"
+          mkdir -p "$RUNNER_TEMP/out"
+          for f in unk-kernel.wasm unk-kernel.config; do mv "$RUNNER_TEMP/part-kernel/$f" "$RUNNER_TEMP/out/$f"; done
+      - name: build the web SDK (make unk-sdk)
+        run: |
+          bash wmd/scripts/release-part.sh unk-sdk --src wmd --out "$RUNNER_TEMP/part-sdk"
+          mkdir -p "$RUNNER_TEMP/out"
+          mv "$RUNNER_TEMP/part-sdk/unk-sdk" "$RUNNER_TEMP/out/unk-sdk"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unk
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error
+          retention-days: 1
+
+  # The page's fast boot (D-712, D-713), made from the two files the other jobs just built: unk-kernel.wasm (the unk job's: built, or the last release's when
+  # nothing it is built from changed) and initramfs.cpio.gz (the guest-arm64 job's). The unk-boot part (scripts/release-part.sh) makes the bundle (the kernel, the
+  # initramfs uncompressed and the command line in one wasm file) and boots a machine in Node to the point where the init waits for its control channel and saves
+  # it (unkernel's KWSNAP1 snapshot), then restores that snapshot in a Worker thread and runs `echo hi` in alpine:3.22 (scripts/unk/boot-check.mjs): the part fails
+  # unless that exits 0 and prints hi, so a snapshot that does not restore never reaches the package. A snapshot is not byte-reproducible: it is built here on every
+  # release, named by its own hash, and its json file records the kernel's hash. Both files contain the kernel and the initramfs: the GPL offer covers them
+  # (scripts/gpl-source.sh). They are files of the web package (guest/arm64/unk-boot/) and not release files.
+  unk-boot:
+    needs: [plan, unk, guest-arm64]
+    if: needs.plan.outputs.go == '1'
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - id: token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_KEY }}
+          owner: threadedstack
+          repositories: wmd
+          permission-contents: read
+      - uses: actions/checkout@v7
+        with:
+          repository: threadedstack/wmd
+          ref: ${{ needs.plan.outputs.sha }}
+          token: ${{ steps.token.outputs.token }}
+          path: wmd
+          persist-credentials: false
+      - name: give way to a newer run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash wmd/scripts/release-give-way.sh
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: wmd/go.mod
+          cache: false
+      # Node 24 has JSPI (--experimental-wasm-jspi), which unkernel's Node host needs
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unk
+          path: ${{ runner.temp }}/in
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: guest-arm64
+          path: ${{ runner.temp }}/in
+      - name: make the fast boot and check that its snapshot restores and runs echo hi
+        run: bash wmd/scripts/release-part.sh unk-boot --src wmd --guest "$RUNNER_TEMP/in" --out "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unk-boot
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error
+          retention-days: 1
+
+  # What makes the guest's GPL programs (the kernels, busybox, crun, vm.wasm) distributable (D-705, D-710, scripts/gpl-source.sh): their license text, the
+  # source or the written offer of it (gpl-LICENSE.txt, gpl-SOURCE.txt, gpl-source.tar.xz: in every guest folder of the release) and the source
+  # trees of the two kernels, the guest's and unkernel's (linux-<version>-source.tar.xz, one release file each). One job makes them, so every folder
+  # holds the same bytes. The job fetches the pinned sources (the kernels' tags from github.com/gregkh/linux, aports' and crun's commits, busybox.net)
+  # and stops on one that does not match its pin; it needs no Docker.
   gpl-source:
     needs: plan
     if: needs.plan.outputs.go == '1'
@@ -712,7 +830,7 @@ jobs:
           retention-days: 1
 
   assemble:
-    needs: [plan, mac, vm, guest-arm64, edge, linux-arm64, linux-x64, gpl-source]
+    needs: [plan, mac, vm, guest-arm64, unk, unk-boot, edge, linux-arm64, linux-x64, gpl-source]
     runs-on: ubuntu-24.04
     env:
       TAG: ${{ needs.plan.outputs.tag }}
@@ -790,7 +908,17 @@ jobs:
         with:
           name: linux-x64
           path: ${{ runner.temp }}/pre
-      # the license and source files of the guest's GPL programs and the kernel's source tree: the web package and the release take them from pre
+      # unkernel's kernel files (release files) and web SDK folder unk-sdk/ (the web package's unk/)
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unk
+          path: ${{ runner.temp }}/pre
+      # the page's fast boot (pre/unk-boot/: the bundle and the snapshot with their json files), checked by the unk-boot job; a file of the web package only
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unk-boot
+          path: ${{ runner.temp }}/pre
+      # the license and source files of the guest's GPL programs and the kernels' source trees: the web package and the release take them from pre
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: gpl
@@ -811,7 +939,7 @@ jobs:
         run: |
           bash wmd/scripts/release-part.sh web --src wmd --vm "$RUNNER_TEMP/pre/vm.wasm" --guest "$RUNNER_TEMP/pre" \
             --builder "$RUNNER_TEMP/builder" --edge-own "$RUNNER_TEMP/edge/edge-browser" --edge-wasm "$RUNNER_TEMP/edge/edgejs.wasm" \
-            --out "$RUNNER_TEMP/web"
+            --unk-sdk "$RUNNER_TEMP/pre/unk-sdk" --unk-boot "$RUNNER_TEMP/pre/unk-boot" --out "$RUNNER_TEMP/web"
           cp "$RUNNER_TEMP"/web/wmd-web-*.tgz "$RUNNER_TEMP"/web/wmd-web-*-builder-*.tar "$RUNNER_TEMP/pre/"
       - name: assemble the release
         run: |
@@ -1037,7 +1165,7 @@ jobs:
             while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"; done
 
   on-failure:
-    needs: [plan, vm, guest-arm64, guest-amd64, edge, mac, linux-arm64, linux-x64, assemble, proof, publish, relay, discard]
+    needs: [plan, vm, guest-arm64, guest-amd64, unk, unk-boot, edge, mac, linux-arm64, linux-x64, assemble, proof, publish, relay, discard]
     # cancelled(): a run that gave way still deletes its artifacts; only failed jobs open the issue
     if: failure() || cancelled()
     runs-on: ubuntu-24.04
