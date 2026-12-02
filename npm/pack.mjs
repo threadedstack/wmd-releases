@@ -5,7 +5,8 @@
 //   node npm/pack.mjs --assets DIR --tag vX.Y.Z --commit SHA --out DIR [--node-package no]
 //
 //   @threadedstack/wmd-darwin-arm64   bin/ wmd wmdd wmd-run wmd-relay wmd-exe-stub wmd-fixtures-gen bootlock.sh
-//                                     bin/guest/arm64/ vm.wasm Image Image-4k initramfs.cpio.gz features config, the
+//                                     bin/guest/arm64/ vm.wasm Image Image-4k initramfs.cpio.gz features config, what runs arm64 containers on the unk
+//                                     kernel where Node 24 is (D-733): unk-kernel.wasm unk-host.tar.gz unk-upper.kwsparse.gz, the
 //                                     compiler cache of `wmd build` (X11): wmd-ccwrap-linux-arm64 wmd-ccshim-linux-arm64
 //                                     ccache-linux-arm64 ccache-LICENSE.txt ccache-SOURCE.txt ccache-source.tar.xz, and the
 //                                     license and source of the guest's GPL programs (D-705): gpl-LICENSE.txt gpl-SOURCE.txt
@@ -14,7 +15,7 @@
 //   @threadedstack/wmd-linux-arm64, -linux-x64, -linux-arm64-musl, -linux-x64-musl
 //                                     the same programs from the release's wmd-linux-<arch>[-musl].tar.gz (bin/);
 //                                     guest/amd64/ (vm.wasm bzImage initramfs.cpio.gz features config) on x64,
-//                                     guest/arm64/ on arm64 (os linux, cpu, libc glibc or musl: npm installs one); each with its
+//                                     guest/arm64/ on arm64 (with the three unk files above) (os linux, cpu, libc glibc or musl: npm installs one); each with its
 //                                     chip's compiler cache files and the three gpl-* files. They hold the guest's GPL programs
 //                                     (the kernel, busybox, crun, vm.wasm) and a stock ccache (GPL-3.0-or-later), so a platform
 //                                     package's license is PLATFORM_LICENSE below; @threadedstack/wmd stays MIT.
@@ -60,12 +61,15 @@ const ccFiles = (garch) => [`wmd-ccwrap-linux-${garch}`, `wmd-ccshim-linux-${gar
 const gplFiles = ['gpl-LICENSE.txt', 'gpl-SOURCE.txt', 'gpl-source.tar.xz']
 // unkernel's kernel and web SDK, in the web package (D-710): the kernel's two files are release files, the SDK is only in the web tgz
 const UNK_KERNEL = ['unk-kernel.wasm', 'unk-kernel.config']
+// and what an installed wmd runs arm64 containers on the unk kernel with (D-733): that kernel, the folder of the engine's Node host in one tarball (the engine unpacks it) and
+// the template of the containers' writable disk; the arm64 platform packages hold them in bin/guest/arm64/ next to the initramfs the kernel boots, byte for byte the release's files
+const UNK_ENGINE = ['unk-kernel.wasm', 'unk-host.tar.gz', 'unk-upper.kwsparse.gz']
 const UNK_SDK_FILES = ['web.mjs', 'kernel-worker-web.mjs', 'MANIFEST.txt', 'LICENSE-MIT', 'THIRD-PARTY.md']
 // what the page fills a boot snapshot's slots with (web/src/host/unk-layers.js MAX_LAYER_DISKS, SLOT_BYTES, UPPER_BYTES): the slot snapshot must have been made with the same ones
 const SLOT_LAYERS = 15
 const SLOT_BYTES = 2 * 2 ** 30
 const SLOT_UPPER_BYTES = 2 ** 43 // UPPER_BYTES: the upper disk's size, 8 TiB (a write runs to the browser's quota)
-const GUEST_ARM64 = ['vm.wasm', 'Image', 'Image-4k', 'initramfs.cpio.gz', 'features', 'config', ...ccFiles('arm64'), ...gplFiles]
+const GUEST_ARM64 = ['vm.wasm', 'Image', 'Image-4k', 'initramfs.cpio.gz', 'features', 'config', ...UNK_ENGINE, ...ccFiles('arm64'), ...gplFiles]
 const GUEST_AMD64 = ['vm.wasm', 'bzImage', 'initramfs.cpio.gz', 'features', 'config', ...ccFiles('amd64'), ...gplFiles]
 // SPDX expressions of the packages that hold the guest: wmd's MIT code; the kernel (GPL-2.0-only with the Linux-syscall-note), busybox (GPL-2.0-only), crun and
 // vm.wasm (GPL-2.0-or-later); and in a platform package the stock ccache (GPL-3.0-or-later). The libraries a static program holds (musl, glibc, libseccomp,
@@ -157,6 +161,10 @@ const gplBytes = Object.fromEntries(gplFiles.map((g) => [g, readFileSync(asset(g
 const sameGpl = (where, dir) => {
   for (const g of gplFiles) if (!readFileSync(join(dir, g)).equals(gplBytes[g])) fail(`${where}: ${g} is not the release's ${g}`)
 }
+// the unk kernel's files in an arm64 guest folder are the release's, byte for byte
+const sameUnk = (where, dir) => {
+  for (const f of UNK_ENGINE) if (!readFileSync(join(dir, f)).equals(readFileSync(asset(f)))) fail(`${where}: ${f} is not the release's ${f}`)
+}
 
 if (existsSync(out) && readdirSync(out).length) fail(`${out} is not empty`)
 mkdirSync(out, { recursive: true })
@@ -193,6 +201,7 @@ for (const p of PLATFORMS) {
     for (const g of guest) cpSync(join(x, 'bin/guest', p.garch, g), join(dir, 'bin/guest', p.garch, g))
   }
   sameGpl(p.from === 'assets' ? 'the Mac files' : p.from, join(dir, 'bin/guest', p.garch))
+  if (p.garch === 'arm64') sameUnk(p.from === 'assets' ? 'the Mac files' : p.from, join(dir, 'bin/guest', p.garch))
   for (const f of PROGRAMS) chmodSync(join(dir, 'bin', f), 0o755)
   for (const g of guest) chmodSync(join(dir, 'bin/guest', p.garch, g), 0o644)
   const pkgName = `${SCOPE}/wmd-${p.name}`
@@ -220,7 +229,10 @@ busybox (GPL-2.0-only) and crun (GPL-2.0-or-later), both in \`initramfs.cpio.gz\
 guest's and unkernel's, for the browser) are the files ${kernelSrcs.map((k) => `[${k}](${REPO}/releases/download/${tag}/${k})`).join(' and ')} of the release. To ask for any
 source, open an issue at ${REPO}/issues.
 \`bin/guest/${p.garch}/ccache-linux-${p.garch}\` is a stock ccache (GPL-3.0-or-later) that \`wmd build\` runs: its license and source are \`ccache-LICENSE.txt\`,
-\`ccache-SOURCE.txt\` and \`ccache-source.tar.xz\` next to it.${p.os === 'darwin' ? ' The programs are not signed with a\nDeveloper ID and not notarized.' : ''}
+\`ccache-SOURCE.txt\` and \`ccache-source.tar.xz\` next to it.${p.os === 'darwin' ? ' The programs are not signed with a\nDeveloper ID and not notarized.' : ''}${p.garch === 'arm64' ? `
+With Node 24 or newer wmd runs containers of arm64 images on unkernel's Linux kernel (\`unk-kernel.wasm\`, GPL-2.0-only with the Linux-syscall-note and GPL-2.0-or-later, source in
+\`gpl-source.tar.xz\` and the kernel trees named above), hosted by Node: \`unk-host.tar.gz\` is its host folder (MIT) and
+\`unk-upper.kwsparse.gz\` the template of a container's writable disk. Without Node 24 the emulator runs them; \`docker info\` says which machine runs, and why.` : ''}
 `)
   plats.push(dir)
 }
@@ -366,6 +378,8 @@ for (const f of UNK_SDK_FILES) if (!existsSync(join(web, 'unk', f))) fail(`${web
   const uh = sha(join(dir, up.file))
   if (uh !== up.sha256 || !uh.startsWith(um[1])) bad(`${up.file} is not the file its json describes (sha256 ${uh.slice(0, 16)})`)
   if (statSync(join(dir, up.file)).size !== up.bytes) bad(`${up.file} has another size than its json says`)
+  // an installed wmd starts its containers' writable disks from the same template (the release's unk-upper.kwsparse.gz, D-733)
+  if (!readFileSync(join(dir, up.file)).equals(readFileSync(asset('unk-upper.kwsparse.gz')))) bad(`${up.file} is not the release's unk-upper.kwsparse.gz`)
   {
     // a kwsparse image: "KWSPARS1", u64 size, u32 block size, u32 count, count u64 block indices, the blocks (third_party/unkernel/js/core/kwsparse.ts), gzipped
     let raw
@@ -448,6 +462,39 @@ const namesThisMachine = (text) => machinePaths.some((p) => text.includes(p)) ||
     }
   }
   walkText(join(web, 'unk'))
+}
+// the engine's host folder (D-733): the tarball of the release holds what its MANIFEST.txt lists (the SDK's Node entry, wmd's host script and links, the licenses), regular
+// files and folders under their own names, and none of its text names a folder of this machine
+{
+  const hx = join(work, 'unk-host')
+  mkdirSync(hx)
+  const bad = (m) => fail(`unk-host.tar.gz: ${m}`)
+  const names = execFileSync('tar', ['-tzf', asset('unk-host.tar.gz')], { encoding: 'utf8' }).split('\n').filter(Boolean)
+  for (const n of names) if (n.startsWith('/') || n.split('/').some((x) => x === '..')) bad(`${n} is outside its folder`)
+  execFileSync('tar', ['-xzf', asset('unk-host.tar.gz'), '-C', hx])
+  const have = []
+  const walk = (d) => {
+    for (const n of readdirSync(d)) {
+      const f = join(d, n)
+      const st = lstatSync(f)
+      if (st.isDirectory()) walk(f)
+      else if (st.isFile()) have.push(f.slice(hx.length + 1))
+      else bad(`${f.slice(hx.length + 1)} is not a regular file`)
+    }
+  }
+  walk(hx)
+  for (const f of ['host.mjs', 'unk-link.js', 'node.mjs', 'MANIFEST.txt', 'LICENSE-MIT', 'THIRD-PARTY.md']) if (!have.includes(f)) bad(`has no ${f}`)
+  const listed = new Set(['MANIFEST.txt'])
+  for (const line of readFileSync(join(hx, 'MANIFEST.txt'), 'utf8').split('\n').filter(Boolean)) {
+    const m = line.match(/^([0-9a-f]{64}) {2}(\d+) {2}([A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*)$/)
+    if (!m || m[3].split('/').some((x) => x === '.' || x === '..')) bad(`MANIFEST.txt has a line that is not "<sha256>  <bytes>  <name>": ${line.slice(0, 80)}`)
+    const f = join(hx, m[3])
+    if (!existsSync(f) || sha(f) !== m[1] || statSync(f).size !== Number(m[2])) bad(`${m[3]} is missing or does not match MANIFEST.txt`)
+    listed.add(m[3])
+  }
+  const extra = have.filter((f) => !listed.has(f))
+  if (extra.length) bad(`holds ${extra.join(', ')}, which MANIFEST.txt does not list`)
+  for (const f of have) if (namesThisMachine(readFileSync(join(hx, f), 'latin1'))) bad(`${f} names a folder of this machine`)
 }
 
 // node's files for the browser (X5)

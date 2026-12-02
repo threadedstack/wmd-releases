@@ -72,6 +72,16 @@ export function binDir(platform = process.platform, arch = process.arch, libc = 
   return join(dirname(pkg), 'bin')
 }
 
+/**
+ * The environment of the program the launcher runs. Containers of arm64 images run on the unk kernel where Node 24 or newer is (D-733), and the node that
+ * runs this launcher may be one the program's PATH does not have: a program started without a WMD_NODE of its own is given this one (the daemon that
+ * `wmd setup` installs keeps it).
+ */
+export function childEnv(env = process.env, nodeVersion = process.versions.node, execPath = process.execPath) {
+  if (env.WMD_NODE || Number.parseInt(nodeVersion, 10) < 24) return env
+  return { ...env, WMD_NODE: execPath }
+}
+
 /** The path of one program (see PROGRAMS), executable. */
 export function binPath(name = 'wmd') {
   if (!PROGRAMS.includes(name)) throw new Error(`wmd: ${name} is not one of ${PROGRAMS.join(', ')}`)
@@ -82,7 +92,7 @@ export function binPath(name = 'wmd') {
   return p
 }
 
-/** The guest files folder for arch: arm64 has vm.wasm, Image, Image-4k, initramfs.cpio.gz, features, config; amd64 has vm.wasm, bzImage, initramfs.cpio.gz, features, config. */
+/** The guest files folder for arch: arm64 has vm.wasm, Image, Image-4k, initramfs.cpio.gz, features, config and the unk kernel's files (unk-kernel.wasm, unk-host.tar.gz, unk-upper.kwsparse.gz); amd64 has vm.wasm, bzImage, initramfs.cpio.gz, features, config. */
 export function guestDir(arch = hostGuestArch()) {
   const d = join(binDir(), 'guest', arch)
   if (!existsSync(d)) throw new Error(`wmd: this build has no ${arch} guest (${d})`)

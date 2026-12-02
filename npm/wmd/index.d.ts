@@ -15,7 +15,9 @@ export declare function hostLibc(
 export declare function platformPackage(platform?: string, arch?: string, libc?: 'glibc' | 'musl' | null): string
 /** The bin folder of this machine's platform package (or of the given platform's). */
 export declare function binDir(platform?: string, arch?: string, libc?: 'glibc' | 'musl' | null): string
+/** The environment the launcher gives a program: env, with WMD_NODE set to the node that runs the launcher when that is Node 24 or newer and env has no WMD_NODE (it runs containers of arm64 images). */
+export declare function childEnv(env?: NodeJS.ProcessEnv, nodeVersion?: string, execPath?: string): NodeJS.ProcessEnv
 /** The path of one program (wmd, wmdd, wmd-run, wmd-relay, wmd-exe-stub, wmd-fixtures-gen, bootlock.sh). */
 export declare function binPath(name?: string): string
-/** The guest files folder of arch (default: this cpu's): arm64 has Image and Image-4k, amd64 has bzImage. */
+/** The guest files folder of arch (default: this cpu's): arm64 has Image, Image-4k and the files of the unk kernel (unk-kernel.wasm, unk-host.tar.gz, unk-upper.kwsparse.gz), amd64 has bzImage. */
 export declare function guestDir(arch?: string): string

@@ -79,3 +79,15 @@ test('binDir on an unsupported platform lists every build, sorted', async () => 
     (e) => e.message.endsWith('there is one for darwin-arm64, linux-arm64, linux-arm64-musl, linux-x64, linux-x64-musl'),
   )
 })
+
+test('childEnv gives the program this node as WMD_NODE on Node 24 and newer, unless the environment has one', async () => {
+  const { m } = await launcher()
+  assert.deepEqual(m.childEnv({ PATH: '/bin' }, '24.13.1', '/n/node'), { PATH: '/bin', WMD_NODE: '/n/node' })
+  assert.deepEqual(m.childEnv({ PATH: '/bin' }, '26.0.0', '/n/node'), { PATH: '/bin', WMD_NODE: '/n/node' })
+  assert.deepEqual(m.childEnv({ PATH: '/bin', WMD_NODE: '/other/node' }, '24.13.1', '/n/node'), { PATH: '/bin', WMD_NODE: '/other/node' })
+  assert.deepEqual(m.childEnv({ PATH: '/bin' }, '22.12.0', '/n/node'), { PATH: '/bin' })
+  assert.deepEqual(m.childEnv({ PATH: '/bin' }, '9.9.9', '/n/node'), { PATH: '/bin' })
+  const env = { PATH: '/bin' }
+  m.childEnv(env, '24.0.0', '/n/node')
+  assert.deepEqual(env, { PATH: '/bin' }, 'the given environment is not changed')
+})
