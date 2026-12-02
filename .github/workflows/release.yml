@@ -17,6 +17,9 @@
 # unk builds unkernel's Linux kernel for wmd's guest and unkernel's web SDK from third_party/unkernel in Docker (guest/unk/Dockerfile,
 # make unk-kernel and make unk-sdk, D-709 and D-710); the kernel (an hour, for the patched wasm-ld) is taken from the last release when nothing
 # it is built from changed; the kernel is a release file and a file of the web package's guest/arm64, the SDK a folder (unk/) of the web package;
+# unk also packs the folder of the engine's Node host (unk-host.tar.gz) and unk-boot the upper disk's template (unk-upper.kwsparse.gz): with the
+# kernel they are release files, and linux-arm64 puts the three into the arm64 tarballs (bin/guest/arm64), so that an installed wmd runs arm64
+# containers on the unk kernel where Node 24 is (D-733);
 # edge builds wmd's own browser runtime (edge/browser, Rust to WebAssembly; the page option edge=1) and fetches Edge.js's
 # node core (edgejs.wasm, pinned by the Makefile's EDGEJS_SHA256) for the web package; assemble packs the web package with
 # both and the release (scripts/release.sh --prebuilt) and runs the release checks; proof
@@ -463,6 +466,12 @@ jobs:
           bash wmd/scripts/release-part.sh unk-sdk --src wmd --out "$RUNNER_TEMP/part-sdk"
           mkdir -p "$RUNNER_TEMP/out"
           mv "$RUNNER_TEMP/part-sdk/unk-sdk" "$RUNNER_TEMP/out/unk-sdk"
+      # the engine's host folder (D-733): wmd's host script, its links and unkernel's Node SDK, one tarball; the installed wmd unpacks it and runs it with Node 24 to host the kernel
+      - name: build the engine's host folder (make unk-host)
+        run: |
+          bash wmd/scripts/release-part.sh unk-host --src wmd --out "$RUNNER_TEMP/part-host"
+          mkdir -p "$RUNNER_TEMP/out"
+          mv "$RUNNER_TEMP/part-host/unk-host.tar.gz" "$RUNNER_TEMP/out/unk-host.tar.gz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unk
@@ -526,6 +535,9 @@ jobs:
         run: docker version --format '{{.Server.Version}}'
       - name: make the fast boot and the layered root's snapshot and template, and check that the snapshots restore and run echo hi
         run: bash wmd/scripts/release-part.sh unk-boot --src wmd --guest "$RUNNER_TEMP/in" --out "$RUNNER_TEMP/out"
+      # the upper disk's template is also a release file (unk-upper.kwsparse.gz, D-733): the same file the layered snapshot was made with, which an installed wmd starts its containers' writable disks from
+      - name: the upper disk's template as a release file
+        run: bash wmd/scripts/release-part.sh unk-upper --src wmd --unk-boot "$RUNNER_TEMP/out/unk-boot" --out "$RUNNER_TEMP/out"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unk-boot
@@ -685,7 +697,7 @@ jobs:
           retention-days: 1
 
   linux-arm64:
-    needs: [plan, vm, guest-arm64, gpl-source]
+    needs: [plan, vm, guest-arm64, gpl-source, unk, unk-boot]
     runs-on: ubuntu-24.04-arm
     env:
       LAST_TAG: ${{ needs.plan.outputs.last_tag }}
@@ -726,6 +738,16 @@ jobs:
         with:
           name: gpl
           path: ${{ runner.temp }}/gpl
+      # what an installed wmd runs arm64 containers on the unk kernel with (D-733): the kernel and the host folder of the unk job, and the upper disk's template of the unk-boot job
+      # (the same files the release holds and the web package's fast boot was made with); the arm64 tarballs carry them in bin/guest/arm64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unk
+          path: ${{ runner.temp }}/unk
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unk-boot
+          path: ${{ runner.temp }}/unk
       # the compiler cache of wmd build (X11): Docker builds the C program and the static ccache, Go cross-builds the wrapper
       - name: build the arm64 compiler cache programs
         run: |
@@ -733,7 +755,7 @@ jobs:
       - name: build wmd-linux-arm64.tar.gz and wmd-linux-arm64-musl.tar.gz
         run: |
           bash wmd/scripts/release-part.sh linux --arch arm64 --src wmd --guest "$RUNNER_TEMP/guest" --vm "$RUNNER_TEMP/vm/vm.wasm" \
-            --ccache "$RUNNER_TEMP/ccache" --gpl "$RUNNER_TEMP/gpl" --out "$RUNNER_TEMP/linux"
+            --ccache "$RUNNER_TEMP/ccache" --gpl "$RUNNER_TEMP/gpl" --unk "$RUNNER_TEMP/unk" --out "$RUNNER_TEMP/linux"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-arm64
