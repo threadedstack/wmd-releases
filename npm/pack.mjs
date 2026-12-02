@@ -47,7 +47,7 @@ import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readd
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { gunzipSync } from 'node:zlib'
+import { gunzipSync, zstdDecompressSync } from 'node:zlib'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const SCOPE = '@threadedstack'
@@ -309,7 +309,7 @@ for (const f of UNK_SDK_FILES) if (!existsSync(join(web, 'unk', f))) fail(`${web
   if (gone.length) fail(`${webTgz}: src/workers.json lists ${gone.join(', ')}, which are no files of the package`)
 }
 // the page's fast boot (D-713) and the layered root's snapshot (D-715): guest/arm64/unk-boot/ holds boot.json, snapshot.json, snapshot-slots.json and the bundle, the snapshot,
-// the slot snapshot and the upper's template they name, hash-named, the gzip of both snapshots (D-721), and nothing else; the bundle
+// the slot snapshot and the upper's template they name, hash-named, the gzip (D-721) and the zstd (D-740) of both snapshots, and nothing else; the bundle
 // holds the release's kernel and initramfs, the snapshot was taken on that kernel: each json file records the kernel's sha256 (boot.json also the initramfs's), which must
 // be the release's own files' (a snapshot of another build of the kernel does not restore)
 {
@@ -381,19 +381,22 @@ for (const f of UNK_SDK_FILES) if (!existsSync(join(web, 'unk', f))) fail(`${web
     if (block === 0 || disk % block || raw.length !== 24 + 8 * count + count * block) bad(`${up.file} is not a kwsparse image (size ${disk}, block size ${block}, ${count} blocks in ${raw.length} bytes)`)
     if (disk !== up.diskBytes) bad(`${up.file} holds a disk of ${disk} bytes, snapshot-slots.json says ${up.diskBytes}`)
   }
-  // the gzip of both snapshots and of the kernel (D-721; scripts/web-release.py derives them): each inflates to exactly the file next to it
-  for (const [plain, zipped] of [[join(dir, snap.snapshot), join(dir, `${snap.snapshot}.gz`)], [join(dir, slots.snapshot), join(dir, `${slots.snapshot}.gz`)], [join(web, 'guest/arm64/unk-kernel.wasm'), join(web, 'guest/arm64/unk-kernel.wasm.gz')]]) {
-    if (!existsSync(zipped)) bad(`${zipped.slice(web.length + 1)} is missing (the gzip of ${plain.slice(web.length + 1)})`)
-    let raw
-    try {
-      raw = gunzipSync(readFileSync(zipped))
-    } catch (e) {
-      bad(`${zipped.slice(web.length + 1)} is not a gzip file: ${e.message}`)
+  // the gzip (D-721) and the zstd (D-740) of both snapshots and of the kernel (scripts/web-release.py derives them): each inflates, or decodes, to exactly the file next to it
+  for (const [plain, base] of [[join(dir, snap.snapshot), join(dir, snap.snapshot)], [join(dir, slots.snapshot), join(dir, slots.snapshot)], [join(web, 'guest/arm64/unk-kernel.wasm'), join(web, 'guest/arm64/unk-kernel.wasm')]]) {
+    for (const [ext, what, unpack] of [['gz', 'gzip', gunzipSync], ['zst', 'zstd', zstdDecompressSync]]) {
+      const zipped = `${base}.${ext}`
+      if (!existsSync(zipped)) bad(`${zipped.slice(web.length + 1)} is missing (the ${what} of ${plain.slice(web.length + 1)})`)
+      let raw
+      try {
+        raw = unpack(readFileSync(zipped))
+      } catch (e) {
+        bad(`${zipped.slice(web.length + 1)} is not a ${what} file: ${e.message}`)
+      }
+      if (!raw.equals(readFileSync(plain))) bad(`${zipped.slice(web.length + 1)} is not the ${what} of ${plain.slice(web.length + 1)}`)
     }
-    if (!raw.equals(readFileSync(plain))) bad(`${zipped.slice(web.length + 1)} is not the gzip of ${plain.slice(web.length + 1)}`)
   }
   const have = readdirSync(dir).sort()
-  const want = ['boot.json', boot.file, 'snapshot-slots.json', 'snapshot.json', slots.snapshot, `${slots.snapshot}.gz`, up.file, snap.snapshot, `${snap.snapshot}.gz`].sort()
+  const want = ['boot.json', boot.file, 'snapshot-slots.json', 'snapshot.json', slots.snapshot, `${slots.snapshot}.gz`, `${slots.snapshot}.zst`, up.file, snap.snapshot, `${snap.snapshot}.gz`, `${snap.snapshot}.zst`].sort()
   if (have.join() !== want.join()) bad(`holds ${have.join(', ')}, not ${want.join(', ')}`)
 }
 const srcDir = join(work, 'websrc')
