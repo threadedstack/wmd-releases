@@ -395,8 +395,20 @@ for (const f of UNK_SDK_FILES) if (!existsSync(join(web, 'unk', f))) fail(`${web
       if (!raw.equals(readFileSync(plain))) bad(`${zipped.slice(web.length + 1)} is not the ${what} of ${plain.slice(web.length + 1)}`)
     }
   }
+  // the zstd of the boot bundle (D-743): the page boots it without a snapshot, the fastest first visit on a link of 100 Mbit/s and below
+  {
+    const zipped = join(dir, `${boot.file}.zst`)
+    if (!existsSync(zipped)) bad(`${zipped.slice(web.length + 1)} is missing (the zstd of ${boot.file})`)
+    let raw
+    try {
+      raw = zstdDecompressSync(readFileSync(zipped))
+    } catch (e) {
+      bad(`${zipped.slice(web.length + 1)} is not a zstd file: ${e.message}`)
+    }
+    if (!raw.equals(readFileSync(join(dir, boot.file)))) bad(`${zipped.slice(web.length + 1)} is not the zstd of ${boot.file}`)
+  }
   const have = readdirSync(dir).sort()
-  const want = ['boot.json', boot.file, 'snapshot-slots.json', 'snapshot.json', slots.snapshot, `${slots.snapshot}.gz`, `${slots.snapshot}.zst`, up.file, snap.snapshot, `${snap.snapshot}.gz`, `${snap.snapshot}.zst`].sort()
+  const want = ['boot.json', boot.file, `${boot.file}.zst`, 'snapshot-slots.json', 'snapshot.json', slots.snapshot, `${slots.snapshot}.gz`, `${slots.snapshot}.zst`, up.file, snap.snapshot, `${snap.snapshot}.gz`, `${snap.snapshot}.zst`].sort()
   if (have.join() !== want.join()) bad(`holds ${have.join(', ')}, not ${want.join(', ')}`)
 }
 const srcDir = join(work, 'websrc')
