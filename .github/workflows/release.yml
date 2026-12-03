@@ -181,7 +181,7 @@ jobs:
             echo current=1 >> "$GITHUB_OUTPUT"
           fi
       - id: releases-token
-        if: steps.workflow.outputs.current == '0'
+        if: steps.workflow.outcome == 'success' && steps.workflow.outputs.current == '0'
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
           client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
@@ -191,12 +191,14 @@ jobs:
           permission-contents: write
           permission-workflows: write
       - name: install the commit's release workflow
-        if: steps.workflow.outputs.current == '0'
+        if: steps.workflow.outcome == 'success' && steps.workflow.outputs.current == '0'
         env:
           GH_TOKEN: ${{ steps.releases-token.outputs.token }}
         run: |
           path=.github/workflows/release.yml
           want=$RUNNER_TEMP/commit-release.yml
+          # never install an empty or missing file over the running workflow
+          [ -s "$want" ] || { echo "release/release.yml of ${SHA:0:8} was not read; nothing was installed"; exit 1; }
           blob=$(gh api "repos/$GITHUB_REPOSITORY/contents/$path?ref=main" --jq .sha)
           if [ "$(git hash-object "$want")" = "$blob" ]; then
             echo "main of $GITHUB_REPOSITORY already has it"
@@ -211,12 +213,12 @@ jobs:
             { echo "main of $GITHUB_REPOSITORY does not hold release/release.yml of ${SHA:0:8}; nothing was sent"; exit 1; }
       # a newer push installs the same way: this run never sends its event over a newer pending one
       - name: give way to a newer run
-        if: steps.workflow.outputs.current == '0'
+        if: steps.workflow.outcome == 'success' && steps.workflow.outputs.current == '0'
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash wmd/scripts/release-give-way.sh
       - name: send the event again
-        if: steps.workflow.outputs.current == '0'
+        if: steps.workflow.outcome == 'success' && steps.workflow.outputs.current == '0'
         env:
           GH_TOKEN: ${{ steps.releases-token.outputs.token }}
           RUN_TOKEN: ${{ github.token }}
