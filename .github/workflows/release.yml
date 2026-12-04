@@ -419,7 +419,9 @@ jobs:
 
   # unkernel's Linux kernel for wmd's guest (unk-kernel.wasm, unk-kernel.config) and its web SDK (unk-sdk/: web.mjs, the chunks it loads, the two
   # license files and MANIFEST.txt), both built from third_party/unkernel (D-709) by guest/unk/Dockerfile (D-710): a patched wasm-ld first (the long
-  # step, about an hour on a runner), then Linux 7.x at the pinned tag with unkernel's patch series, and the SDK with the pinned pnpm. Every download
+  # step, about an hour on a runner), then Linux 7.x at the pinned tag with unkernel's patch series, and the SDK with the pinned pnpm.
+  # The kernel's CPU (libkwemu.a) is guest/kw's hybrid, KW_REF=hot with a 106 MiB CPU block (D-772): the core of guest/kw/ref with jitcore's compiled regions as the
+  # first tier and wmd's JIT as the upgrade tier; the stage kwemu of guest/unk/Dockerfile builds it, the kernel is linked with it. Every download
   # is pinned by sha256 or commit there. The kernel is rebuilt only when what it is built from changed (release-plan.sh: build_unk); otherwise it
   # comes from the last release, checked against its SHA256SUMS.txt. The SDK takes about a minute and is built every time: it is no release file,
   # only the web package's unk/. An arm64 runner builds both, as the arm64 guest's: the kernel and the page run on arm64 guests only.
