@@ -125,7 +125,7 @@ jobs:
             const gpl = ['gpl-LICENSE.txt', 'gpl-SOURCE.txt', 'gpl-source.tar.xz']
             for (const g of ['vm.wasm', 'Image', 'Image-4k', 'initramfs.cpio.gz', ...gpl]) if (!existsSync(m.guestDir() + '/' + g)) throw new Error(g)
             if (m.hostGuestArch() !== 'arm64') throw new Error('guest arch ' + m.hostGuestArch())
-            for (const f of ['@threadedstack/wmd-web', '@threadedstack/wmd-web/wmdpack.wasm', '@threadedstack/wmd-web/relay/relay.ts', '@threadedstack/wmd-web/guest/arm64/vm.wasm', '@threadedstack/wmd-web/guest/arm64/unk-kernel.wasm', '@threadedstack/wmd-web/unk/web.mjs', ...gpl.map((g) => '@threadedstack/wmd-web/guest/arm64/' + g)])
+            for (const f of ['@threadedstack/wmd-web', '@threadedstack/wmd-web/wmdpack.wasm', '@threadedstack/wmd-web/relay/relay.ts', '@threadedstack/wmd-web/guest/arm64/vm.wasm', '@threadedstack/wmd-web/guest/arm64/unk-kernel.wasm', '@threadedstack/wmd-web/unk/zstd.wasm', ...gpl.map((g) => '@threadedstack/wmd-web/guest/arm64/' + g)])
               if (!existsSync(new URL(import.meta.resolve(f)))) throw new Error(f)
             console.log('all programs, guest files, GPL files and web files are there')"
       - name: publish
