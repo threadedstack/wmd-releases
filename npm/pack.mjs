@@ -70,7 +70,8 @@ const SLOT_LAYERS = 15
 const SLOT_BYTES = 2 * 2 ** 30
 const SLOT_UPPER_BYTES = 2 ** 43 // UPPER_BYTES: the upper disk's size, 8 TiB (a write runs to the browser's quota)
 const GUEST_ARM64 = ['vm.wasm', 'Image', 'Image-4k', 'initramfs.cpio.gz', 'features', 'config', ...UNK_ENGINE, ...ccFiles('arm64'), ...gplFiles]
-const GUEST_AMD64 = ['vm.wasm', 'bzImage', 'initramfs.cpio.gz', 'features', 'config', ...ccFiles('amd64'), ...gplFiles]
+// the amd64 guest folder has the same three unk files, with the amd64 kernel as unk-kernel.wasm (D-845: the release's unk-kernel-amd64.wasm)
+const GUEST_AMD64 = ['vm.wasm', 'bzImage', 'initramfs.cpio.gz', 'features', 'config', ...UNK_ENGINE, ...ccFiles('amd64'), ...gplFiles]
 // SPDX expressions of the packages that hold the guest: wmd's MIT code; the kernel (GPL-2.0-only with the Linux-syscall-note), busybox (GPL-2.0-only), crun and
 // vm.wasm (GPL-2.0-or-later); and in a platform package the stock ccache (GPL-3.0-or-later). The libraries a static program holds (musl, glibc, libseccomp,
 // libcap, json-c, ccache's) are named in gpl-SOURCE.txt and ccache-SOURCE.txt.
@@ -162,8 +163,11 @@ const sameGpl = (where, dir) => {
   for (const g of gplFiles) if (!readFileSync(join(dir, g)).equals(gplBytes[g])) fail(`${where}: ${g} is not the release's ${g}`)
 }
 // the unk kernel's files in an arm64 guest folder are the release's, byte for byte
-const sameUnk = (where, dir) => {
-  for (const f of UNK_ENGINE) if (!readFileSync(join(dir, f)).equals(readFileSync(asset(f)))) fail(`${where}: ${f} is not the release's ${f}`)
+const sameUnk = (where, dir, garch) => {
+  for (const f of UNK_ENGINE) {
+    const rel = garch === 'amd64' && f === 'unk-kernel.wasm' ? 'unk-kernel-amd64.wasm' : f
+    if (!readFileSync(join(dir, f)).equals(readFileSync(asset(rel)))) fail(`${where}: ${f} is not the release's ${rel}`)
+  }
 }
 
 if (existsSync(out) && readdirSync(out).length) fail(`${out} is not empty`)
@@ -201,7 +205,7 @@ for (const p of PLATFORMS) {
     for (const g of guest) cpSync(join(x, 'bin/guest', p.garch, g), join(dir, 'bin/guest', p.garch, g))
   }
   sameGpl(p.from === 'assets' ? 'the Mac files' : p.from, join(dir, 'bin/guest', p.garch))
-  if (p.garch === 'arm64') sameUnk(p.from === 'assets' ? 'the Mac files' : p.from, join(dir, 'bin/guest', p.garch))
+  sameUnk(p.from === 'assets' ? 'the Mac files' : p.from, join(dir, 'bin/guest', p.garch), p.garch)
   for (const f of PROGRAMS) chmodSync(join(dir, 'bin', f), 0o755)
   for (const g of guest) chmodSync(join(dir, 'bin/guest', p.garch, g), 0o644)
   const pkgName = `${SCOPE}/wmd-${p.name}`
