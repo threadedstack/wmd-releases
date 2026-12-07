@@ -457,14 +457,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if bash wmd/scripts/release-reuse.sh --tag "$LAST_TAG" --out "$RUNNER_TEMP/out" files unk-kernel.wasm unk-kernel.config unk-kernel-amd64.wasm unk-kernel-amd64.config; then
+          if bash wmd/scripts/release-reuse.sh --tag "$LAST_TAG" --out "$RUNNER_TEMP/out" files unk-kernel.wasm unk-kernel.config unk-kernel-amd64.wasm unk-kernel-amd64.config unk-kernel-smp.wasm unk-kernel-smp.config; then
             echo build=0; else echo build=1; fi >> "$GITHUB_OUTPUT"
       - name: build the kernel (make unk-kernel)
         if: needs.plan.outputs.build_unk == '1' || steps.reuse.outputs.build == '1'
         run: |
           bash wmd/scripts/release-part.sh unk-kernel --src wmd --out "$RUNNER_TEMP/part-kernel"
           mkdir -p "$RUNNER_TEMP/out"
-          for f in unk-kernel.wasm unk-kernel.config unk-kernel-amd64.wasm unk-kernel-amd64.config; do mv "$RUNNER_TEMP/part-kernel/$f" "$RUNNER_TEMP/out/$f"; done
+          for f in unk-kernel.wasm unk-kernel.config unk-kernel-amd64.wasm unk-kernel-amd64.config unk-kernel-smp.wasm unk-kernel-smp.config; do mv "$RUNNER_TEMP/part-kernel/$f" "$RUNNER_TEMP/out/$f"; done
       - name: build the zstd decoder (make unk-zstd)
         run: |
           bash wmd/scripts/release-part.sh unk-zstd --src wmd --out "$RUNNER_TEMP/part-zstd"
