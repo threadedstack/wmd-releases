@@ -60,7 +60,9 @@ const ccFiles = (garch) => [`wmd-ccwrap-linux-${garch}`, `wmd-ccshim-linux-${gar
 // the license of the guest's GPL programs and their source or the written offer of it (scripts/gpl-source.sh, scripts/release.sh GPL_FILES)
 const gplFiles = ['gpl-LICENSE.txt', 'gpl-SOURCE.txt', 'gpl-source.tar.xz']
 // the unk kernel and the page's zstd decoder, in the web package (D-710, D-762): the kernel's two files are release files, the decoder is only in the web tgz
-const UNK_KERNEL = ['unk-kernel.wasm', 'unk-kernel.config']
+// and the SMP kernel (D-882): the arm64 kernel with more than one CPU, two more release files; the arm64 platform packages hold the wasm in bin/guest/arm64/
+const UNK_SMP = ['unk-kernel-smp.wasm', 'unk-kernel-smp.config']
+const UNK_KERNEL = ['unk-kernel.wasm', 'unk-kernel.config', ...UNK_SMP]
 // and what an installed wmd runs arm64 containers on the unk kernel with (D-733): that kernel, the folder of the engine's Node host in one tarball (the engine unpacks it) and
 // the template of the containers' writable disk; the arm64 platform packages hold them in bin/guest/arm64/ next to the initramfs the kernel boots, byte for byte the release's files
 const UNK_ENGINE = ['unk-kernel.wasm', 'unk-host.tar.gz', 'unk-upper.kwsparse.gz']
@@ -69,7 +71,7 @@ const UNK_ZSTD_FILES = ['zstd.wasm', 'zstd.LICENSE', 'zstd.SOURCE']
 const SLOT_LAYERS = 15
 const SLOT_BYTES = 2 * 2 ** 30
 const SLOT_UPPER_BYTES = 2 ** 43 // UPPER_BYTES: the upper disk's size, 8 TiB (a write runs to the browser's quota)
-const GUEST_ARM64 = ['vm.wasm', 'Image', 'Image-4k', 'initramfs.cpio.gz', 'features', 'config', ...UNK_ENGINE, ...ccFiles('arm64'), ...gplFiles]
+const GUEST_ARM64 = ['vm.wasm', 'Image', 'Image-4k', 'initramfs.cpio.gz', 'features', 'config', ...UNK_ENGINE, 'unk-kernel-smp.wasm', ...ccFiles('arm64'), ...gplFiles]
 // the amd64 guest folder has the same three unk files, with the amd64 kernel as unk-kernel.wasm (D-845: the release's unk-kernel-amd64.wasm)
 const GUEST_AMD64 = ['vm.wasm', 'bzImage', 'initramfs.cpio.gz', 'features', 'config', ...UNK_ENGINE, ...ccFiles('amd64'), ...gplFiles]
 // SPDX expressions of the packages that hold the guest: wmd's MIT code; the kernel (GPL-2.0-only with the Linux-syscall-note), busybox (GPL-2.0-only), crun and
@@ -164,7 +166,7 @@ const sameGpl = (where, dir) => {
 }
 // the unk kernel's files in an arm64 guest folder are the release's, byte for byte
 const sameUnk = (where, dir, garch) => {
-  for (const f of UNK_ENGINE) {
+  for (const f of garch === 'arm64' ? [...UNK_ENGINE, 'unk-kernel-smp.wasm'] : UNK_ENGINE) {
     const rel = garch === 'amd64' && f === 'unk-kernel.wasm' ? 'unk-kernel-amd64.wasm' : f
     if (!readFileSync(join(dir, f)).equals(readFileSync(asset(rel)))) fail(`${where}: ${f} is not the release's ${rel}`)
   }
