@@ -411,8 +411,44 @@ for (const f of UNK_ZSTD_FILES) if (!existsSync(join(web, 'unk', f))) fail(`${we
     }
     if (!raw.equals(readFileSync(join(dir, boot.file)))) bad(`${zipped.slice(web.length + 1)} is not the zstd of ${boot.file}`)
   }
+  // the SMP machine's files (D-884, make unk-boot-smp): boot-smp.json, snapshot-smp.json and the bundle and snapshot they name, made on unk-kernel-smp.wasm, each with its zstd, and
+  // the SMP kernel's zstd; all of them or none (the page then has the one-CPU machine only)
+  const smpFiles = []
+  if (existsSync(join(dir, 'boot-smp.json')) || existsSync(join(dir, 'snapshot-smp.json'))) {
+    const smpSha = sha(asset('unk-kernel-smp.wasm'))
+    const check = (doc, key, pat, shaKey, n) => {
+      const name = doc[key]
+      const m = typeof name === 'string' ? name.match(pat) : null
+      if (!m) bad(`${n}: ${key} ${JSON.stringify(name)} is not a hash-named file`)
+      if (!existsSync(join(dir, name))) bad(`${name} is missing`)
+      const h = sha(join(dir, name))
+      if (h !== doc[shaKey] || !h.startsWith(m[1])) bad(`${name} is not the file ${n} describes (sha256 ${h.slice(0, 16)})`)
+      if (statSync(join(dir, name)).size !== doc.bytes) bad(`${name} has another size than ${n} says`)
+      if (doc.kernelSha256 !== smpSha) bad(`${name}: kernelSha256 ${String(doc.kernelSha256).slice(0, 16)} is not the release's unk-kernel-smp.wasm (${smpSha.slice(0, 16)})`)
+      if (doc.initrdSha256 !== initrdSha) bad(`${n}: initrdSha256 is not the release's initramfs.cpio.gz`)
+      const zipped = join(dir, `${name}.zst`)
+      if (!existsSync(zipped)) bad(`${zipped.slice(web.length + 1)} is missing (the zstd of ${name})`)
+      let raw
+      try {
+        raw = zstdDecompressSync(readFileSync(zipped))
+      } catch (e) {
+        bad(`${zipped.slice(web.length + 1)} is not a zstd file: ${e.message}`)
+      }
+      if (!raw.equals(readFileSync(join(dir, name)))) bad(`${zipped.slice(web.length + 1)} is not the zstd of ${name}`)
+      smpFiles.push(name, `${name}.zst`)
+    }
+    const bootSmp = json('boot-smp.json')
+    const snapSmp = json('snapshot-smp.json')
+    check(bootSmp, 'file', /^wmd-boot-([0-9a-f]{16})\.wasm$/, 'sha256', 'boot-smp.json')
+    check(snapSmp, 'snapshot', /^wmd-snap-smp-([0-9a-f]{16})\.kwsnap$/, 'snapshotSha256', 'snapshot-smp.json')
+    if (!(Number.isInteger(snapSmp.cpus) && snapSmp.cpus >= 2 && snapSmp.cpus <= 16)) bad(`snapshot-smp.json: cpus ${snapSmp.cpus} is not the snapshot machine's CPU count`)
+    const kz = join(web, 'guest/arm64/unk-kernel-smp.wasm.zst')
+    if (!existsSync(kz)) bad('guest/arm64/unk-kernel-smp.wasm.zst is missing (the zstd of the SMP kernel)')
+    if (!zstdDecompressSync(readFileSync(kz)).equals(readFileSync(join(web, 'guest/arm64/unk-kernel-smp.wasm')))) bad('guest/arm64/unk-kernel-smp.wasm.zst is not the zstd of unk-kernel-smp.wasm')
+    smpFiles.push('boot-smp.json', 'snapshot-smp.json')
+  } else if (existsSync(join(web, 'guest/arm64/unk-kernel-smp.wasm.zst'))) bad('guest/arm64/unk-kernel-smp.wasm.zst without boot-smp.json')
   const have = readdirSync(dir).sort()
-  const want = ['boot.json', boot.file, `${boot.file}.zst`, 'snapshot-slots.json', 'snapshot.json', slots.snapshot, `${slots.snapshot}.gz`, `${slots.snapshot}.zst`, up.file, snap.snapshot, `${snap.snapshot}.gz`, `${snap.snapshot}.zst`].sort()
+  const want = ['boot.json', boot.file, `${boot.file}.zst`, 'snapshot-slots.json', 'snapshot.json', slots.snapshot, `${slots.snapshot}.gz`, `${slots.snapshot}.zst`, up.file, snap.snapshot, `${snap.snapshot}.gz`, `${snap.snapshot}.zst`, ...smpFiles].sort()
   if (have.join() !== want.join()) bad(`holds ${have.join(', ')}, not ${want.join(', ')}`)
 }
 const srcDir = join(work, 'websrc')
