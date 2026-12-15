@@ -5,8 +5,9 @@
 # for one tag. It downloads the release's files, checks them against SHA256SUMS.txt, packs
 # the platform packages (@threadedstack/wmd-darwin-arm64, -linux-arm64, -linux-x64, -linux-arm64-musl, -linux-x64-musl),
 # @threadedstack/wmd-node (node's files for the browser, which @threadedstack/wmd-web pins by sha256),
-# @threadedstack/wmd-web and @threadedstack/wmd with npm/pack.mjs, installs them on a Mac with Apple silicon and runs
-# `wmd --version` from them, and publishes each version not on npm yet, the platform packages first. (Linux is proved
+# @threadedstack/wmd-web and @threadedstack/wmd with npm/pack.mjs (job pack, Linux), installs them on a Mac with Apple silicon and
+# runs `wmd --version` from them (job prove) and on Linux x64 (prove-linux), and publishes each version not on npm yet (job
+# publish, Linux), the platform packages first. A Mac proof given up in the runner queue does not stop the release (D-1065). (Linux is proved
 # by scripts/linux-proof.sh before a release, not here.) npm trusts this workflow (trusted publishing): no npm token is stored anywhere.
 name: npm
 
@@ -27,12 +28,14 @@ concurrency:
   group: npm-${{ github.event.release.tag_name || inputs.tag }}
 
 jobs:
-  publish:
+  pack:
     # a published release whose tag is not a version (the edge-modules release of the node core) has no packages:
     # the run is skipped and opens no issue. A run by hand still fails on a tag that is not vX.Y.Z.
     if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')
-    runs-on: macos-15
-    timeout-minutes: 180
+    # Linux: packing needs no Mac, and a Linux runner is always there (the macOS arm64 runners are sometimes all taken; a job
+    # is given up after 15 minutes in their queue, as it was for the release workflow's mac job, D-1065)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     env:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
       GH_TOKEN: ${{ github.token }}
@@ -74,6 +77,35 @@ jobs:
           fi
           echo "NODE_PKG=$node_pkg" >> "$GITHUB_ENV"
           node npm/pack.mjs --assets "$RUNNER_TEMP/assets" --tag "$TAG" --commit "$COMMIT" --out "$RUNNER_TEMP/npm" --node-package "$node_pkg"
+      - name: keep the packs for the jobs that prove and publish them
+        run: printf 'NODE_PKG=%s\nCOMMIT=%s\n' "$NODE_PKG" "$COMMIT" > "$RUNNER_TEMP/npm/pack.env"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-packs
+          path: ${{ runner.temp }}/npm/
+          if-no-files-found: error
+          retention-days: 1
+
+  prove:
+    # the one thing that needs a Mac with Apple silicon: the arm64 package installed and run. When no such runner is free
+    # the job is given up (result cancelled) and publish goes on with prove-linux's proof; a failed proof stops it.
+    needs: pack
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: npm 11.5.1 or later (trusted publishing)
+        run: npm install -g npm@11.21.2 && npm --version
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-packs
+          path: ${{ runner.temp }}/npm
+      - name: what the pack step knew
+        run: cat "$RUNNER_TEMP/npm/pack.env" >> "$GITHUB_ENV"
       - name: install and run them
         run: |
           export RUNTIME_DIR=$RUNNER_TEMP/npm
@@ -128,6 +160,66 @@ jobs:
             for (const f of ['@threadedstack/wmd-web', '@threadedstack/wmd-web/wmdpack.wasm', '@threadedstack/wmd-web/relay/relay.ts', '@threadedstack/wmd-web/guest/arm64/vm.wasm', '@threadedstack/wmd-web/guest/arm64/unk-kernel.wasm', '@threadedstack/wmd-web/unk/zstd.wasm', ...gpl.map((g) => '@threadedstack/wmd-web/guest/arm64/' + g)])
               if (!existsSync(new URL(import.meta.resolve(f)))) throw new Error(f)
             console.log('all programs, guest files, GPL files and web files are there')"
+
+  prove-linux:
+    # the same install on Linux x64: npm picks @threadedstack/wmd-linux-x64, which must run and name the commit
+    needs: pack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: npm 11.5.1 or later (trusted publishing)
+        run: npm install -g npm@11.21.2 && npm --version
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-packs
+          path: ${{ runner.temp }}/npm
+      - name: what the pack step knew
+        run: cat "$RUNNER_TEMP/npm/pack.env" >> "$GITHUB_ENV"
+      - name: install and run them (Linux)
+        run: |
+          export RUNTIME_DIR=$RUNNER_TEMP/npm
+          d=$RUNNER_TEMP/try && mkdir -p "$d" && cd "$d" && npm init -y >/dev/null
+          node -e "
+            const fs = require('fs'), d = process.env.RUNTIME_DIR, o = {}
+            const pk = JSON.parse(fs.readFileSync(d + '/packages.json', 'utf8'))
+            for (const p of pk) o[p.name] = 'file:' + d + '/' + p.file
+            const l = o['@threadedstack/wmd'], w = o['@threadedstack/wmd-web']
+            delete o['@threadedstack/wmd']; delete o['@threadedstack/wmd-web']; delete o['@threadedstack/wmd-node']
+            fs.writeFileSync('package.json', JSON.stringify({ name: 'try', private: true, dependencies: { '@threadedstack/wmd': l, '@threadedstack/wmd-web': w }, overrides: o }))"
+          npm install --no-audit --no-fund
+          [ -d node_modules/@threadedstack/wmd-linux-x64 ] || { ls node_modules/@threadedstack; echo "npm did not pick wmd-linux-x64"; exit 1; }
+          out=$(npx wmd --version) && echo "$out"
+          [[ "$out" == *"build ${COMMIT:0:8}"* ]] || { echo "wmd --version does not name ${COMMIT:0:8}"; exit 1; }
+
+  publish:
+    # Linux too: the upload needs no Mac, and trusted publishing names this workflow file, not a runner. The proof on the
+    # Mac may have been given up in the queue (prove cancelled); one that failed stops the release.
+    needs: [pack, prove, prove-linux]
+    if: >-
+      ${{ !cancelled() && (github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v'))
+      && needs.pack.result == 'success' && needs.prove-linux.result == 'success'
+      && (needs.prove.result == 'success' || needs.prove.result == 'cancelled') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: npm 11.5.1 or later (trusted publishing)
+        run: npm install -g npm@11.21.2 && npm --version
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-packs
+          path: ${{ runner.temp }}/npm
+      - name: what the pack step knew
+        run: cat "$RUNNER_TEMP/npm/pack.env" >> "$GITHUB_ENV"
       - name: publish
         run: |
           cd "$RUNNER_TEMP/npm"
@@ -153,6 +245,10 @@ jobs:
             for f in "$@"; do
               spec=${f%%:*}; file=${f#*:}
               if npm view "$spec" version >/dev/null 2>&1; then echo "$spec is already on npm"; continue; fi
+              # at most MAX_UPLOADS at once: v0.1.136's five platform packages (up to 190 MB each) were uploaded together, every
+              # first upload ran 6-7 minutes and failed with E401 "token is invalid" (the short-lived token that trusted publishing
+              # gives each `npm publish`, asked for when the command starts, was no longer good when the upload ended)
+              while [ "$(jobs -rp | wc -l)" -ge "${MAX_UPLOADS:-2}" ]; do sleep 2; done
               upload "$spec" "$file" & pids+=($!)
             done
             # every upload ends before a failed one stops the step, so the log shows each result
@@ -232,7 +328,7 @@ jobs:
             gh api "repos/threadedstack/$REPO/dispatches" --input -
 
   on-failure:
-    needs: [publish]
+    needs: [pack, prove, prove-linux, publish]
     if: failure()
     runs-on: ubuntu-24.04
     # reads this run's job list to name what failed; the issue is written with the App's token
