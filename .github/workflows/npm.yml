@@ -273,7 +273,7 @@ jobs:
             done
             # every upload ends before a failed one stops the step, so the log shows each result
             failed=0; for p in "${pids[@]}"; do wait "$p" || failed=1; done
-            [ $failed -eq 0 ] || exit 1
+            [ $failed -eq 0 ] || return 1
             left=("$@")
             for i in $(seq 1 120); do
               next=()
@@ -286,15 +286,27 @@ jobs:
               sleep 30
             done
             for f in "${left[@]}"; do echo "${f%%:*} is still not on npm after 60 minutes"; done
-            exit 1
+            return 1
           }
           # every package but the launcher first, all at once; the launcher only once its platform packages can be
           # installed, or an install in between would skip them
           others=(); main=()
           for f in $specs; do spec=${f%%:*}; if [ "${spec%@*}" = "$launcher" ]; then main+=("$f"); else others+=("$f"); fi; done
           [ ${#main[@]} -eq 1 ] || { echo "packages.json has ${#main[@]} $launcher packages, not 1"; exit 1; }
-          publish "${others[@]}"
-          publish "${main[@]}"
+          # a package npm refuses for good must not hold the launcher back for every other platform: from v0.1.136 on, npm
+          # answered wmd-darwin-arm64's trusted-publishing request with 404 "package not found" while the other seven got
+          # their tokens, and the launcher stayed at 0.1.135 everywhere. The launcher goes out once every Linux package is on
+          # npm; the step still fails (and opens its issue) when any package is missing.
+          rc=0
+          publish "${others[@]}" || rc=1
+          linux_ok=1
+          for f in "${others[@]}"; do
+            spec=${f%%:*}
+            case "$spec" in *-linux-*) npm view "$spec" version --prefer-online >/dev/null 2>&1 || { echo "$spec is not on npm"; linux_ok=0; } ;; esac
+          done
+          [ $linux_ok -eq 1 ] || exit 1
+          publish "${main[@]}" || rc=1
+          exit $rc
 
   tell-followers:
     # #85: once the packages are on npm, the wmd followers of wmn and wmr (wmd-follow.yml of threadedstack/wmn-releases and
