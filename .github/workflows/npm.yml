@@ -220,6 +220,26 @@ jobs:
           path: ${{ runner.temp }}/npm
       - name: what the pack step knew
         run: cat "$RUNNER_TEMP/npm/pack.env" >> "$GITHUB_ENV"
+      - name: trusted publishing answers
+        # ask npm for each package's publish token the way `npm publish` does and print only the answer's status and
+        # message (never the token): from v0.1.136 on, wmd-darwin-arm64 failed every upload with ENEEDAUTH, which is all
+        # npm itself says when this exchange is refused
+        working-directory: ${{ runner.temp }}/npm
+        run: |
+          node -e '
+            const names = require("./packages.json").map(p => p.name)
+            ;(async () => {
+              const u = process.env.ACTIONS_ID_TOKEN_REQUEST_URL + "&audience=npm:registry.npmjs.org"
+              const r = await fetch(u, { headers: { authorization: "bearer " + process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN } })
+              const id = (await r.json()).value
+              for (const n of names) {
+                const x = await fetch("https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/" + encodeURIComponent(n),
+                  { method: "POST", headers: { authorization: "Bearer " + id } })
+                const body = await x.json().catch(() => ({}))
+                console.log(n + ": " + x.status + (x.ok ? " ok" : " " + JSON.stringify(body.message ?? body.error ?? "")))
+              }
+            })().catch(e => { console.log("check failed: " + e.message) })
+          '
       - name: publish
         run: |
           cd "$RUNNER_TEMP/npm"
