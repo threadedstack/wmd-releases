@@ -27,6 +27,8 @@
 # relay when its code changed; on-failure opens an issue on threadedstack/wmd (not for a dry run), and deletes the run's
 # artifacts except the release artifact of a publish that failed or was cancelled after it started (SETUP.md uses it
 # to finish a partial publish; it expires after its 1 day).
+# mac builds the macOS arm64 files on a macOS arm64 runner; when that pool has no runner (the job is given up after 15 minutes of
+# queue) or mac fails, mac-x64 cross-builds the same files on an Intel runner (another pool) and assemble takes either (D-1065).
 #
 # The tests run only where the changes since the last released commit can reach them (D-610): the Go unit tests (mac
 # and assemble) test the packages scripts/release-plan.sh go-tests prints for that machine, none when no Go package
@@ -671,6 +673,13 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - name: build the macOS programs and wmdpack.wasm
         run: bash wmd/scripts/release-part.sh mac --src wmd --out "$RUNNER_TEMP/out"
+      - name: the programs are macOS arm64 files
+        run: |
+          # file names the chip of every Mach-O file; anything else than arm64 (or not a Mach-O file) fails the job
+          for f in wmd wmdd wmd-run wmd-exe-stub wmd-relay wmd-fixtures-gen; do
+            d=$(file -b "$RUNNER_TEMP/out/$f"); echo "$f: $d"
+            case "$d" in "Mach-O 64-bit executable arm64"*) ;; *) echo "$f is not a macOS arm64 executable" >&2; exit 1 ;; esac
+          done
       - name: which Go packages to test (macOS)
         id: gotests
         env:
@@ -687,6 +696,82 @@ jobs:
             { echo go=1; echo "pkgs=$(printf '%s\n' "$pkgs" | tr '\n' ' ')"; } >> "$GITHUB_OUTPUT"
           fi
       - name: Go unit tests (macOS)
+        if: steps.gotests.outputs.go != '0'
+        env:
+          PKGS: ${{ steps.gotests.outputs.pkgs }}
+        run: |
+          # shellcheck disable=SC2086 # one argument per package
+          cd wmd && go test $PKGS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error
+          retention-days: 1
+
+  # The fallback of mac (D-1065): GitHub's macOS arm64 runners are sometimes all taken and a queued job is given up after 15
+  # minutes. macos-15-intel is another pool (Intel); it cross-builds the same arm64 files (release-part.sh mac does that on an
+  # Intel Mac) and uploads them as the artifact mac, which mac never did when it was given up. It runs when mac failed or was
+  # given up, never when the run itself was cancelled (a newer run took over).
+  mac-x64:
+    needs: [plan, mac]
+    if: ${{ !cancelled() && needs.plan.outputs.go == '1' && (needs.mac.result == 'cancelled' || needs.mac.result == 'failure') }}
+    runs-on: macos-15-intel
+    steps:
+      - id: token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_KEY }}
+          owner: threadedstack
+          repositories: wmd
+          permission-contents: read
+      - uses: actions/checkout@v7
+        with:
+          repository: threadedstack/wmd
+          ref: ${{ needs.plan.outputs.sha }}
+          token: ${{ steps.token.outputs.token }}
+          path: wmd
+          # the last released commit too: go-tests compares it with this one
+          fetch-depth: 0
+          persist-credentials: false
+      - name: give way to a newer run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash wmd/scripts/release-give-way.sh
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: wmd/go.mod
+          cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - name: the Rust target of the macOS arm64 runner
+        # the image has the Intel target only; the toolchain of the runner folder is the one that builds it
+        run: cd wmd/runner && rustup target add aarch64-apple-darwin
+      - name: build the macOS arm64 programs and wmdpack.wasm (cross-built on Intel)
+        run: bash wmd/scripts/release-part.sh mac --src wmd --out "$RUNNER_TEMP/out"
+      - name: the programs are macOS arm64 files
+        run: |
+          # file names the chip of every Mach-O file; anything else than arm64 (or not a Mach-O file) fails the job
+          for f in wmd wmdd wmd-run wmd-exe-stub wmd-relay wmd-fixtures-gen; do
+            d=$(file -b "$RUNNER_TEMP/out/$f"); echo "$f: $d"
+            case "$d" in "Mach-O 64-bit executable arm64"*) ;; *) echo "$f is not a macOS arm64 executable" >&2; exit 1 ;; esac
+          done
+      - name: which Go packages to test (macOS)
+        id: gotests
+        env:
+          LAST_COMMIT: ${{ needs.plan.outputs.last_commit }}
+        run: |
+          # make test-unit tests ./internal/...; this tests the part of it that the changes since the last release reach
+          pkgs=$(bash wmd/scripts/release-plan.sh go-tests --repo wmd --from "$LAST_COMMIT" --to "$SHA") ||
+            { echo "release-plan.sh go-tests failed; every package is tested"; pkgs=./internal/...; }
+          if [ -z "$pkgs" ]; then
+            echo "no Go tests run: no package that ./internal/... tests build changed since the last release"
+            echo go=0 >> "$GITHUB_OUTPUT"
+          else
+            printf 'Go tests of:\n%s\n' "$pkgs"
+            { echo go=1; echo "pkgs=$(printf '%s\n' "$pkgs" | tr '\n' ' ')"; } >> "$GITHUB_OUTPUT"
+          fi
+      - name: Go unit tests (macOS, this machine's chip)
         if: steps.gotests.outputs.go != '0'
         env:
           PKGS: ${{ steps.gotests.outputs.pkgs }}
@@ -873,7 +958,14 @@ jobs:
           retention-days: 1
 
   assemble:
-    needs: [plan, mac, vm, guest-arm64, unk, unk-boot, edge, linux-arm64, linux-x64, gpl-source]
+    needs: [plan, mac, mac-x64, vm, guest-arm64, unk, unk-boot, edge, linux-arm64, linux-x64, gpl-source]
+    # the macOS files come from mac, or from mac-x64 when mac failed or was given up (both upload the artifact mac)
+    if: >-
+      ${{ !cancelled() && needs.plan.outputs.go == '1'
+      && (needs.mac.result == 'success' || needs.mac-x64.result == 'success')
+      && needs.vm.result == 'success' && needs.guest-arm64.result == 'success' && needs.unk.result == 'success'
+      && needs.unk-boot.result == 'success' && needs.edge.result == 'success' && needs.linux-arm64.result == 'success'
+      && needs.linux-x64.result == 'success' && needs.gpl-source.result == 'success' }}
     runs-on: ubuntu-24.04
     env:
       TAG: ${{ needs.plan.outputs.tag }}
@@ -1022,6 +1114,9 @@ jobs:
 
   proof:
     needs: [plan, assemble]
+    # explicit: the default success() is false when a job further up the chain (mac, given up in the queue) did not succeed,
+    # even though mac-x64 made the files and assemble ran (D-1065)
+    if: ${{ !cancelled() && needs.plan.outputs.go == '1' && needs.assemble.result == 'success' }}
     strategy:
       matrix:
         include:
@@ -1061,7 +1156,7 @@ jobs:
 
   publish:
     needs: [plan, assemble, proof]
-    if: needs.plan.outputs.go == '1' && needs.plan.outputs.publish == '1'
+    if: ${{ !cancelled() && needs.plan.outputs.go == '1' && needs.plan.outputs.publish == '1' && needs.assemble.result == 'success' && needs.proof.result == 'success' }}
     runs-on: ubuntu-24.04
     env:
       SHA: ${{ needs.plan.outputs.sha }}
@@ -1168,7 +1263,7 @@ jobs:
 
   relay:
     needs: [plan, publish]
-    if: needs.plan.outputs.relay_changed == '1'
+    if: ${{ !cancelled() && needs.plan.outputs.relay_changed == '1' && needs.publish.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - name: deploy the relay of ${{ needs.plan.outputs.tag }}
@@ -1197,7 +1292,7 @@ jobs:
   # a run by hand without publish: everything was built and checked; nothing is kept
   discard:
     needs: [plan, assemble, proof]
-    if: needs.plan.outputs.go == '1' && needs.plan.outputs.publish == '0'
+    if: ${{ !cancelled() && needs.plan.outputs.go == '1' && needs.plan.outputs.publish == '0' && needs.assemble.result == 'success' && needs.proof.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - name: delete the run's artifacts
@@ -1208,9 +1303,21 @@ jobs:
             while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"; done
 
   on-failure:
-    needs: [plan, vm, guest-arm64, guest-amd64, unk, unk-boot, edge, mac, linux-arm64, linux-x64, assemble, proof, publish, relay, discard]
-    # cancelled(): a run that gave way still deletes its artifacts; only failed jobs open the issue
-    if: failure() || cancelled()
+    needs: [plan, vm, guest-arm64, guest-amd64, unk, unk-boot, edge, mac, mac-x64, linux-arm64, linux-x64, assemble, proof, publish, relay, discard]
+    # cancelled(): a run that gave way still deletes its artifacts; only failed jobs open the issue. A mac job that failed or was
+    # given up in the queue is not a failure of the release when mac-x64 made the files (D-1065): failure() would be true for it
+    # (and for every job below it), so the failures are listed here, and mac and mac-x64 count as one: neither made the files
+    # (and mac did not skip) or mac-x64 itself failed.
+    if: >-
+      ${{ cancelled()
+      || needs.plan.result == 'failure' || needs.vm.result == 'failure' || needs.guest-arm64.result == 'failure'
+      || needs.guest-amd64.result == 'failure' || needs.unk.result == 'failure' || needs.unk-boot.result == 'failure'
+      || needs.edge.result == 'failure' || needs.linux-arm64.result == 'failure' || needs.linux-x64.result == 'failure'
+      || needs.assemble.result == 'failure' || needs.proof.result == 'failure' || needs.publish.result == 'failure'
+      || needs.relay.result == 'failure' || needs.discard.result == 'failure' || needs.mac-x64.result == 'failure'
+      || !(needs.mac.result == 'success' || needs.mac.result == 'skipped' || needs.mac-x64.result == 'success')
+      || (needs.plan.outputs.go == '1' && needs.assemble.result != 'success')
+      || (needs.plan.outputs.go == '1' && needs.plan.outputs.publish == '1' && needs.publish.result != 'success') }}
     runs-on: ubuntu-24.04
     steps:
       - name: did publish start
