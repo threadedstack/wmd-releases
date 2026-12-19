@@ -257,6 +257,8 @@ jobs:
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         if: steps.workflow.outputs.current == '1'
+        with:
+          bun-version: 1.4.5   # pinned: bun 1.5.0 made the compiled wmd-relay 52 MB larger and every Linux package went over npm's upload limit (E413, v0.1.145)
       - name: plan
         id: plan
         if: steps.workflow.outputs.current == '1'
@@ -671,6 +673,8 @@ jobs:
           go-version-file: wmd/go.mod
           cache: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
       - name: build the macOS programs and wmdpack.wasm
         run: bash wmd/scripts/release-part.sh mac --src wmd --out "$RUNNER_TEMP/out"
       - name: the programs are macOS arm64 files
@@ -744,6 +748,8 @@ jobs:
           go-version-file: wmd/go.mod
           cache: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
       - name: the Rust target of the macOS arm64 runner
         # the image has the Intel target only; the toolchain of the runner folder is the one that builds it
         run: cd wmd/runner && rustup target add aarch64-apple-darwin
@@ -815,6 +821,8 @@ jobs:
           go-version-file: wmd/go.mod
           cache: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: vm
@@ -901,6 +909,8 @@ jobs:
           go-version-file: wmd/go.mod
           cache: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: vm
@@ -1000,6 +1010,8 @@ jobs:
           node-version: 24
       # web-release.py makes the sandboxed frame's code with Bun (web/scripts/build-frame-code.mjs uses Bun.build)
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
       - name: which checks run
         id: checks
         env:
